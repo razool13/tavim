@@ -1,0 +1,800 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>תווים מהקלטה</title>
+<meta name="description" content="מקליטים או מעלים מנגינה ומקבלים תווים לנגינה">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#2f6fde">
+<link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="תווים">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="stylesheet" href="lib/abcjs-audio.css">
+<script src="lib/abcjs-basic-min.js"></script>
+<style>
+:root{
+  --bg:#f6f5f2; --card:#ffffff; --text:#1d1d1f; --muted:#6b6b70; --border:#e3e1dc;
+  --accent:#2f6fde; --accent-soft:#e6eefc; --accent-text:#ffffff; --danger:#c8372d;
+  --roll-bg:#fbfbfa; --roll-grid:#ecebe7; --roll-dot:#b9b7b0; --paper:#ffffff;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#151517; --card:#1f1f22; --text:#ececee; --muted:#9a9aa1; --border:#323236;
+    --accent:#6b9cff; --accent-soft:#25314a; --accent-text:#0f1420; --danger:#ff6b60;
+    --roll-bg:#18181b; --roll-grid:#2a2a2e; --roll-dot:#55555c; --paper:#ffffff;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#151517; --card:#1f1f22; --text:#ececee; --muted:#9a9aa1; --border:#323236;
+  --accent:#6b9cff; --accent-soft:#25314a; --accent-text:#0f1420; --danger:#ff6b60;
+  --roll-bg:#18181b; --roll-grid:#2a2a2e; --roll-dot:#55555c; --paper:#ffffff;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:"Segoe UI",Arial,"Noto Sans Hebrew",sans-serif;line-height:1.5}
+.wrap{max-width:1000px;margin:0 auto;padding:calc(24px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) calc(60px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left))}
+@media (max-width:600px){ h1{font-size:23px} .card{padding:14px} .drop{padding:22px 12px} }
+button,select,input{touch-action:manipulation}
+h1{font-size:28px;margin:0 0 4px}
+.sub{color:var(--muted);margin:0 0 20px}
+.card{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:18px;margin-bottom:16px}
+.card h2{font-size:17px;margin:0 0 12px}
+.drop{border:2px dashed var(--border);border-radius:12px;padding:28px 16px;text-align:center;cursor:pointer;transition:.15s}
+.drop:hover,.drop.over{border-color:var(--accent);background:var(--accent-soft)}
+.drop b{display:block;font-size:17px;margin-bottom:4px}
+.drop span{color:var(--muted);font-size:14px}
+.row{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+.row.top{margin-top:14px}
+button,.btn{font:inherit;border:1px solid var(--border);background:var(--card);color:var(--text);border-radius:9px;padding:8px 14px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px}
+button:hover,.btn:hover{border-color:var(--accent)}
+button.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-text)}
+button.rec{color:var(--danger)}
+button.rec.on{background:var(--danger);border-color:var(--danger);color:#fff}
+button:disabled{opacity:.5;cursor:default}
+label.f{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--muted);min-width:130px;flex:1}
+select,input[type=number],input[type=text]{font:inherit;color:var(--text);background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:7px 9px;width:100%}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:12px}
+.status{font-size:14px;color:var(--muted);min-height:21px}
+.bar{height:6px;background:var(--border);border-radius:3px;overflow:hidden;margin-top:6px;display:none}
+.bar i{display:block;height:100%;width:0;background:var(--accent);transition:width .1s}
+.pill{display:inline-block;background:var(--accent-soft);color:var(--text);border-radius:20px;padding:3px 11px;font-size:13px}
+.paper{background:var(--paper);border-radius:10px;padding:8px;color:#000;overflow:hidden}
+.paper svg .abcjs-note.hl, .paper svg .abcjs-rest.hl{fill:#2f6fde}
+.rollwrap{overflow-x:auto;border:1px solid var(--border);border-radius:10px;background:var(--roll-bg)}
+canvas{display:block}
+.names{direction:rtl;font-size:17px;word-spacing:4px;line-height:2}
+.names .m{color:var(--muted);margin:0 4px}
+.hint{font-size:13px;color:var(--muted)}
+details summary{cursor:pointer;color:var(--muted);font-size:14px}
+#results{display:none}
+.abcjs-inline-audio{border-radius:9px}
+audio{width:100%;max-width:420px}
+@media print{
+  body{background:#fff}
+  .wrap > *:not(#results), #results > .card:not(.sheet), .sheet .row, .sheet h2{display:none !important}
+  .card{border:0;padding:0}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>תווים מהקלטה</h1>
+  <p class="sub">מעלים הקלטה של מנגינה (חליל, חלילית, שירה או כל כלי סולו) ומקבלים תווים לנגינה: חמשה, שמות תווים, השמעה והורדה כ־MIDI.</p>
+
+  <div class="card">
+    <div class="drop" id="drop">
+      <b>גררו לכאן קובץ שמע או לחצו לבחירה</b>
+      <span>MP3, WAV, M4A, OGG, WEBM · עובד הכי טוב עם מנגינה של כלי אחד (לא אקורדים / שיר מלא)</span>
+      <input type="file" id="file" accept="audio/*,video/*" hidden>
+    </div>
+    <div class="row top">
+      <button class="rec" id="recBtn">● הקלטה מהמיקרופון</button>
+      <label class="f" style="max-width:260px">כלי / סוג הקלטה
+        <select id="preset">
+          <option value="flute">חליל צד</option>
+          <option value="soprano">חלילית סופרן (נכתב אוקטבה נמוך)</option>
+          <option value="alto">חלילית אלט</option>
+          <option value="voice">שירה / קול</option>
+          <option value="general">כללי (טווח רחב)</option>
+        </select>
+      </label>
+    </div>
+    <div class="status" id="status" style="margin-top:12px"></div>
+    <div class="bar" id="bar"><i></i></div>
+  </div>
+
+  <div id="results">
+    <div class="card">
+      <h2>הגדרות</h2>
+      <div class="grid">
+        <label class="f">טמפו (BPM)
+          <div class="row" style="gap:6px;flex-wrap:nowrap"><input type="number" id="bpm" min="30" max="260" step="1"><button id="bpmAuto" title="זיהוי אוטומטי">אוטו</button></div>
+        </label>
+        <label class="f">משקל
+          <select id="meter"><option>4/4</option><option>3/4</option><option>2/4</option><option>6/8</option></select>
+        </label>
+        <label class="f">דיוק קצב
+          <select id="quant"><option value="2">שמיניות (פשוט)</option><option value="1" selected>שש־עשריות (מדויק)</option></select>
+        </label>
+        <label class="f">סולם
+          <select id="key"></select>
+        </label>
+        <label class="f">טרנספוזיציה
+          <select id="transpose"></select>
+        </label>
+        <label class="f">שמות תווים מתחת לחמשה
+          <select id="names"><option value="heb">דו רה מי</option><option value="eng">C D E</option><option value="none">ללא</option></select>
+        </label>
+        <label class="f">רגישות לשקט
+          <select id="silence"><option value="-24">נמוכה (רק צלילים חזקים)</option><option value="-32" selected>רגילה</option><option value="-42">גבוהה (הקלטה שקטה)</option></select>
+        </label>
+        <label class="f">אורך תו מינימלי
+          <select id="minNote"><option value="50">50 מ״ש</option><option value="80" selected>80 מ״ש</option><option value="120">120 מ״ש</option><option value="180">180 מ״ש</option></select>
+        </label>
+        <label class="f">הפרדת תווים חוזרים
+          <select id="split"><option value="99">כבוי</option><option value="8">מעטה</option><option value="5" selected>רגילה</option><option value="3">רבה</option></select>
+        </label>
+        <label class="f">כותרת
+          <input type="text" id="title">
+        </label>
+      </div>
+      <p class="hint" id="info" style="margin:12px 0 0"></p>
+    </div>
+
+    <div class="card sheet">
+      <h2>התווים</h2>
+      <div class="row" style="margin-bottom:12px">
+        <div id="synth" style="flex:1;min-width:260px"></div>
+      </div>
+      <div class="paper" id="paper"></div>
+      <div class="row top">
+        <button id="dlMidi">⬇ הורדת MIDI</button>
+        <button id="dlAbc">⬇ הורדת ABC</button>
+        <button id="dlSvg">⬇ הורדת SVG</button>
+        <button id="print">🖨 הדפסה / PDF</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>שמות התווים ברצף</h2>
+      <div class="names" id="namesList"></div>
+    </div>
+
+    <div class="card">
+      <h2>ההקלטה המקורית וזיהוי הגובה</h2>
+      <audio id="orig" controls></audio>
+      <p class="hint">נקודות אפורות = הגובה שזוהה בכל רגע; פסים כחולים = התווים שנקבעו.</p>
+      <div class="rollwrap" id="rollwrap" dir="ltr"><canvas id="roll"></canvas></div>
+      <details style="margin-top:12px"><summary>קוד ABC (לעריכה ידנית)</summary>
+        <textarea id="abcText" style="width:100%;height:160px;direction:ltr;font-family:monospace;margin-top:8px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:8px"></textarea>
+        <button id="abcApply" style="margin-top:6px">החל עריכה</button>
+      </details>
+    </div>
+  </div>
+</div>
+
+<script>
+"use strict";
+// ---------- constants ----------
+const SR = 22050, HOP = 256, HOP_SEC = HOP / SR;
+const PRESETS = {
+  flute:   {min: 240, max: 2600, program: 73, transpose: 0},
+  soprano: {min: 480, max: 2700, program: 74, transpose: -12},
+  alto:    {min: 330, max: 1800, program: 74, transpose: 0},
+  voice:   {min: 75,  max: 1100, program: 52, transpose: 0},
+  general: {min: 60,  max: 2600, program: 0,  transpose: 0},
+};
+const LETTERS = ['C','D','E','F','G','A','B'];
+const LPC = {C:0,D:2,E:4,F:5,G:7,A:9,B:11};
+const HEB = {C:'דו',D:'רה',E:'מי',F:'פה',G:'סול',A:'לה',B:'סי'};
+const KEYS = [
+  ['C',0,0,false],['G',1,7,false],['D',2,2,false],['A',3,9,false],['E',4,4,false],['B',5,11,false],['F#',6,6,false],
+  ['F',-1,5,false],['Bb',-2,10,false],['Eb',-3,3,false],['Ab',-4,8,false],['Db',-5,1,false],['Gb',-6,6,false],
+  ['Am',0,9,true],['Em',1,4,true],['Bm',2,11,true],['F#m',3,6,true],['C#m',4,1,true],['G#m',5,8,true],
+  ['Dm',-1,2,true],['Gm',-2,7,true],['Cm',-3,0,true],['Fm',-4,5,true],['Bbm',-5,10,true],['Ebm',-6,3,true],
+].map(([abc,fifths,tonic,minor]) => {
+  const L = abc[0];
+  const acc = abc[1] === '#' ? '♯' : abc[1] === 'b' ? '♭' : '';
+  return {abc, fifths, tonic, minor, tLetter: L, heb: HEB[L] + acc + (minor ? ' מינור' : " מז'ור")};
+});
+const PROF_MAJ = [6.35,2.23,3.48,2.33,4.38,4.09,2.52,5.19,2.39,3.66,2.29,2.88];
+const PROF_MIN = [6.33,2.68,3.52,5.38,2.60,3.53,2.54,4.75,3.98,2.69,3.34,3.17];
+
+// ---------- state ----------
+const $ = id => document.getElementById(id);
+let audioCtx = null;
+let analysis = null;   // {frames, duration, tuning}
+let notes = [];        // [{start,end,midi}] seconds
+let currentAbc = '';
+let visualObj = null;
+let synthControl = null;
+let bpmManual = false;
+let origUrl = null;
+
+// ---------- UI setup ----------
+for (const k of [{abc:'auto', heb:'זיהוי אוטומטי'}, ...KEYS]) {
+  const o = document.createElement('option'); o.value = k.abc; o.textContent = k.abc === 'auto' ? k.heb : `${k.heb} (${k.abc})`; $('key').appendChild(o);
+}
+for (let t = 24; t >= -24; t--) {
+  const o = document.createElement('option'); o.value = t;
+  o.textContent = t === 0 ? 'ללא' : t === 12 ? 'אוקטבה למעלה (+12)' : t === -12 ? 'אוקטבה למטה (−12)' : t === 24 ? 'שתי אוקטבות למעלה' : t === -24 ? 'שתי אוקטבות למטה' : (t > 0 ? '+' : '−') + Math.abs(t) + ' חצאי טונים';
+  $('transpose').appendChild(o);
+}
+$('transpose').value = 0;
+
+function setStatus(msg, prog) {
+  $('status').textContent = msg;
+  const bar = $('bar');
+  if (prog == null) { bar.style.display = 'none'; }
+  else { bar.style.display = 'block'; bar.firstElementChild.style.width = Math.round(prog * 100) + '%'; }
+}
+
+const drop = $('drop');
+drop.addEventListener('click', () => $('file').click());
+$('file').addEventListener('change', e => { if (e.target.files[0]) handleFile(e.target.files[0]); e.target.value = ''; });
+drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
+drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); const f = e.dataTransfer.files[0]; if (f) handleFile(f); });
+
+$('preset').addEventListener('change', () => {
+  $('transpose').value = PRESETS[$('preset').value].transpose;
+  if (lastBlob) runAnalysis(lastBlob, lastName);
+});
+
+// ---------- microphone ----------
+// Records raw PCM straight from the microphone (no MediaRecorder / codec),
+// then hands a WAV file to the same pipeline used for uploaded files.
+let rec = null;
+$('recBtn').addEventListener('click', async () => {
+  if (rec) { stopRecording(); return; }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    setStatus('הדפדפן לא מאפשר הקלטה מכאן. נסו Chrome או Edge, או העלו קובץ.'); return;
+  }
+  // create + resume the audio context inside the tap itself (required on iPhone)
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  ctx.resume();
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: false, noiseSuppression: false, autoGainControl: false}});
+    if (ctx.state !== 'running') await ctx.resume();
+    const src = ctx.createMediaStreamSource(stream);
+    const node = ctx.createScriptProcessor(4096, 1, 1);
+    const r = {ctx, stream, src, node, chunks: [], level: 0, t0: Date.now()};
+    node.onaudioprocess = e => {
+      const d = e.inputBuffer.getChannelData(0);
+      r.chunks.push(new Float32Array(d));
+      let pk = 0; for (let i = 0; i < d.length; i++) pk = Math.max(pk, Math.abs(d[i]));
+      r.level = Math.max(pk, r.level * 0.85);
+    };
+    src.connect(node); node.connect(ctx.destination);   // output stays silent (no feedback)
+    r.timer = setInterval(() => {
+      const secs = ((Date.now() - r.t0) / 1000).toFixed(0);
+      const lvl = Math.min(1, Math.sqrt(r.level) * 1.2);
+      setStatus(`מקליט… ${secs} שניות · נגנו ולחצו "עצירה" בסוף` + (r.level < 0.003 ? ' · לא נשמע קול מהמיקרופון' : ''), lvl);
+    }, 100);
+    rec = r;
+    $('recBtn').classList.add('on'); $('recBtn').textContent = '■ עצירת הקלטה';
+  } catch (err) {
+    ctx.close();
+    setStatus('לא ניתן לגשת למיקרופון: ' + (err.name === 'NotAllowedError' ? 'הגישה נחסמה — אשרו גישה למיקרופון (בטלפון: הגדרות הדפדפן ← הרשאות אתר ← מיקרופון).' : err.message));
+  }
+});
+
+function stopRecording() {
+  const r = rec; rec = null;
+  clearInterval(r.timer);
+  r.node.onaudioprocess = null;
+  try { r.src.disconnect(); r.node.disconnect(); } catch (e) {}
+  r.stream.getTracks().forEach(t => t.stop());
+  const sr = r.ctx.sampleRate;
+  r.ctx.close();
+  $('recBtn').classList.remove('on'); $('recBtn').textContent = '● הקלטה מהמיקרופון';
+  // join chunks, drop the first 0.15 s (button click)
+  const total = r.chunks.reduce((s, c) => s + c.length, 0);
+  const skip = Math.min(total, Math.floor(sr * 0.15));
+  const x = new Float32Array(total - skip);
+  let o = -skip;
+  for (const c of r.chunks) {
+    for (let i = 0; i < c.length; i++, o++) if (o >= 0) x[o] = c[i];
+  }
+  if (x.length < sr * 0.5) { setStatus('ההקלטה קצרה מדי. נסו שוב.'); return; }
+  let pk = 0; for (let i = 0; i < x.length; i++) pk = Math.max(pk, Math.abs(x[i]));
+  if (pk < 0.002) { setStatus('ההקלטה שקטה לגמרי — בדקו שנבחר המיקרופון הנכון ושהוא לא מושתק.'); return; }
+  const gain = 0.9 / pk;                       // normalise quiet microphones
+  for (let i = 0; i < x.length; i++) x[i] *= gain;
+  handleFile(encodeWav(x, sr), 'הקלטה');
+}
+
+function encodeWav(x, sr) {
+  const buf = new ArrayBuffer(44 + x.length * 2), v = new DataView(buf);
+  const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  w(0, 'RIFF'); v.setUint32(4, 36 + x.length * 2, true); w(8, 'WAVE'); w(12, 'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, sr, true); v.setUint32(28, sr * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  w(36, 'data'); v.setUint32(40, x.length * 2, true);
+  for (let i = 0; i < x.length; i++) v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, x[i])) * 32767, true);
+  return new Blob([buf], {type: 'audio/wav'});
+}
+
+// ---------- file handling ----------
+let lastBlob = null, lastName = '';
+function handleFile(blob, name) {
+  lastBlob = blob; lastName = name || (blob.name || 'מנגינה').replace(/\.[^.]+$/, '');
+  $('title').value = lastName;
+  if (origUrl) URL.revokeObjectURL(origUrl);
+  origUrl = URL.createObjectURL(blob);
+  $('orig').src = origUrl;
+  bpmManual = false;
+  $('key').value = 'auto';
+  runAnalysis(blob, lastName);
+}
+
+async function runAnalysis(blob) {
+  try {
+    setStatus('מפענח את הקובץ…', 0.02);
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    const buf = await audioCtx.decodeAudioData(await blob.arrayBuffer());
+    if (buf.duration > 15 * 60) throw new Error('הקובץ ארוך מדי (מעל 15 דקות).');
+    setStatus('ממיר לערוץ אחד…', 0.05);
+    const samples = await toMono(buf);
+    const preset = PRESETS[$('preset').value];
+    analysis = await detectPitches(samples, preset, p => setStatus('מזהה גבהי צליל… ' + Math.round(p * 100) + '%', 0.05 + p * 0.9));
+    analysis.duration = buf.duration;
+    setStatus('');
+    $('results').style.display = 'block';
+    resegment();
+  } catch (err) {
+    console.error(err);
+    setStatus('שגיאה: ' + (err.message || 'לא ניתן לקרוא את הקובץ. נסו פורמט אחר (MP3/WAV).'));
+  }
+}
+
+async function toMono(buf) {
+  const len = Math.ceil(buf.duration * SR);
+  const oac = new OfflineAudioContext(1, len, SR);
+  const src = oac.createBufferSource();
+  src.buffer = buf; src.connect(oac.destination); src.start();
+  const out = await oac.startRendering();
+  return out.getChannelData(0);
+}
+
+// ---------- pitch detection (YIN) ----------
+async function detectPitches(x, preset, onProgress) {
+  const tauMin = Math.max(2, Math.floor(SR / preset.max));
+  const tauMax = Math.ceil(SR / preset.min);
+  const W = Math.max(512, Math.ceil(2.2 * tauMax));
+  const nFrames = Math.max(0, Math.floor((x.length - W - tauMax) / HOP));
+  const frames = new Array(nFrames);
+  const d = new Float32Array(tauMax + 2);
+  const THR = 0.15;
+  for (let i = 0; i < nFrames; i++) {
+    const off = i * HOP;
+    let e = 0;
+    for (let j = 0; j < W; j++) e += x[off + j] * x[off + j];
+    const rms = Math.sqrt(e / W);
+    const db = 20 * Math.log10(rms + 1e-9);
+    let f = 0, conf = 0;
+    if (rms > 1e-4) {
+      for (let tau = 1; tau <= tauMax; tau++) {
+        let s = 0;
+        for (let j = 0; j < W; j++) { const v = x[off + j] - x[off + j + tau]; s += v * v; }
+        d[tau] = s;
+      }
+      let run = 0;
+      for (let tau = 1; tau <= tauMax; tau++) { run += d[tau]; d[tau] = run > 0 ? d[tau] * tau / run : 1; }
+      let tau = -1;
+      for (let t = tauMin; t <= tauMax; t++) {
+        if (d[t] < THR) { while (t + 1 <= tauMax && d[t + 1] < d[t]) t++; tau = t; break; }
+      }
+      if (tau < 0) {
+        let best = tauMin;
+        for (let t = tauMin; t <= tauMax; t++) if (d[t] < d[best]) best = t;
+        if (d[best] < 0.35) tau = best;
+      }
+      if (tau > 0) {
+        let bt = tau;
+        if (tau > 1 && tau < tauMax) {
+          const s0 = d[tau - 1], s1 = d[tau], s2 = d[tau + 1];
+          const den = 2 * (2 * s1 - s2 - s0);
+          if (den !== 0) bt = tau + (s2 - s0) / den;
+        }
+        f = SR / bt; conf = 1 - d[tau];
+        if (f < preset.min * 0.97 || f > preset.max * 1.03) { f = 0; conf = 0; }
+      }
+    }
+    frames[i] = {t: (off + W / 2) / SR, f, conf, db, midi: f ? 69 + 12 * Math.log2(f / 440) : 0};
+    if (i % 600 === 0) { onProgress(i / nFrames); await new Promise(r => setTimeout(r)); }
+  }
+  // tuning offset (circular mean of deviations from equal temperament)
+  let sx = 0, sy = 0;
+  for (const fr of frames) if (fr.f && fr.conf > 0.8) { const a = 2 * Math.PI * (fr.midi - Math.round(fr.midi)); sx += Math.cos(a); sy += Math.sin(a); }
+  const tuning = (sx || sy) ? Math.atan2(sy, sx) / (2 * Math.PI) : 0;
+  // reference loudness = 95th percentile
+  const dbs = frames.map(f => f.db).sort((a, b) => a - b);
+  const refDb = dbs.length ? dbs[Math.floor(dbs.length * 0.95)] : 0;
+  return {frames, tuning, refDb};
+}
+
+// ---------- segmentation ----------
+function resegment() {
+  if (!analysis) return;
+  const {frames, tuning, refDb} = analysis;
+  const silence = +$('silence').value;
+  const minFrames = Math.max(2, Math.round(+$('minNote').value / 1000 / HOP_SEC));
+  const splitDb = +$('split').value;
+  const n = frames.length;
+  // raw rounded pitch per frame
+  const raw = new Int16Array(n);
+  for (let i = 0; i < n; i++) {
+    const fr = frames[i];
+    raw[i] = (fr.f && fr.db > refDb + silence && fr.conf > 0.6) ? Math.round(fr.midi - tuning) : -1;
+  }
+  // mode filter (window 7)
+  const filt = new Int16Array(n);
+  const K = 3;
+  for (let i = 0; i < n; i++) {
+    const counts = new Map();
+    for (let j = Math.max(0, i - K); j <= Math.min(n - 1, i + K); j++) counts.set(raw[j], (counts.get(raw[j]) || 0) + 1);
+    let best = raw[i], bc = counts.get(raw[i]);
+    for (const [v, c] of counts) if (c > bc) { best = v; bc = c; }
+    filt[i] = best;
+  }
+  // run-length
+  let segs = [];
+  for (let i = 0; i < n; i++) {
+    if (segs.length && segs[segs.length - 1].p === filt[i]) segs[segs.length - 1].e = i + 1;
+    else segs.push({p: filt[i], s: i, e: i + 1, art: false});
+  }
+  const coalesce = () => {
+    const out = [];
+    for (const sg of segs) {
+      const last = out[out.length - 1];
+      if (last && last.p === sg.p && !sg.art) last.e = sg.e; else out.push(sg);
+    }
+    segs = out;
+  };
+  // remove short segments
+  for (let guard = 0; guard < 20000; guard++) {
+    coalesce();
+    let idx = -1, minLen = Infinity;
+    for (let i = 0; i < segs.length; i++) {
+      const L = segs[i].e - segs[i].s;
+      const lim = segs[i].p === -1 ? Math.max(2, Math.round(minFrames * 0.6)) : minFrames;
+      if (L < lim && L < minLen) { minLen = L; idx = i; }
+    }
+    if (idx < 0) break;
+    const sg = segs[idx], prev = segs[idx - 1], next = segs[idx + 1];
+    if (sg.p === -1) {
+      // short gap: extend previous note, keep next note articulated
+      if (prev && prev.p !== -1) { prev.e = sg.e; if (next) next.art = true; segs.splice(idx, 1); }
+      else if (next) { next.s = sg.s; segs.splice(idx, 1); }
+      else { sg.p = -2; segs.splice(idx, 1); if (prev) prev.e = sg.e; }
+      continue;
+    }
+    const cand = [prev, next].filter(s => s && s.p >= 0);
+    if (!cand.length) { sg.p = -1; continue; }
+    cand.sort((a, b) => Math.abs(a.p - sg.p) - Math.abs(b.p - sg.p) || (b.e - b.s) - (a.e - a.s));
+    const tgt = cand[0];
+    if (tgt === prev) prev.e = sg.e; else { next.s = sg.s; next.art = sg.art; }
+    segs.splice(idx, 1);
+  }
+  coalesce();
+  // split re-articulated notes using loudness dips
+  if (splitDb < 50) {
+    const db = frames.map(f => f.db);
+    const sm = db.map((_, i) => (db[Math.max(0, i - 1)] + db[i] + db[Math.min(n - 1, i + 1)]) / 3);
+    const out = [];
+    for (const sg of segs) {
+      if (sg.p < 0) { out.push(sg); continue; }
+      let start = sg.s, peak = -Infinity;
+      for (let i = sg.s; i < sg.e; i++) {
+        peak = Math.max(peak, sm[i]);
+        if (i - start >= minFrames && sg.e - i >= minFrames && i > 0 && i + 3 < n &&
+            sm[i] <= sm[i - 1] && sm[i] <= sm[i + 1] &&
+            peak - sm[i] > splitDb && Math.max(sm[i + 1], sm[i + 2], sm[i + 3]) - sm[i] > splitDb * 0.7) {
+          out.push({p: sg.p, s: start, e: i, art: start === sg.s ? sg.art : true});
+          start = i; peak = -Infinity;
+        }
+      }
+      out.push({p: sg.p, s: start, e: sg.e, art: start === sg.s ? sg.art : true});
+    }
+    segs = out;
+  }
+  notes = segs.filter(s => s.p >= 0).map(s => ({start: frames[s.s].t - HOP_SEC / 2, end: frames[s.e - 1].t + HOP_SEC / 2, midi: s.p}));
+  if (!bpmManual) $('bpm').value = estimateBpm(notes);
+  render();
+}
+
+// ---------- tempo ----------
+function estimateBpm(ns) {
+  const on = ns.map(n => n.start);
+  const iois = [];
+  for (let i = 1; i < on.length; i++) { const d = on[i] - on[i - 1]; if (d > 0.08 && d < 2.5) iois.push(d); }
+  if (iois.length < 3) return 90;
+  // mode of IOIs in log space
+  let best = 0, bestV = -1;
+  for (let l = Math.log2(0.08); l <= Math.log2(2.5); l += 0.005) {
+    let v = 0;
+    for (const d of iois) { const z = (Math.log2(d) - l) / 0.06; v += Math.exp(-0.5 * z * z); }
+    if (v > bestV) { bestV = v; best = l; }
+  }
+  let bpm = 60 / Math.pow(2, best);
+  while (bpm < 66) bpm *= 2;
+  while (bpm > 140) bpm /= 2;
+  // refine: minimise quantisation error on a 16th grid
+  const t0 = on[0];
+  let bestBpm = bpm, bestErr = Infinity;
+  for (let b = bpm * 0.92; b <= bpm * 1.08; b += 0.25) {
+    const u = 60 / b / 4;
+    let err = 0;
+    for (const t of on) { const q = (t - t0) / u; err += Math.abs(q - Math.round(q)); }
+    if (err < bestErr) { bestErr = err; bestBpm = b; }
+  }
+  return Math.round(bestBpm);
+}
+
+// ---------- key & spelling ----------
+function detectKey(ns) {
+  const h = new Array(12).fill(0);
+  for (const n of ns) h[((n.midi % 12) + 12) % 12] += n.end - n.start;
+  const corr = (a, b) => {
+    const ma = a.reduce((s, v) => s + v, 0) / 12, mb = b.reduce((s, v) => s + v, 0) / 12;
+    let num = 0, da = 0, dbb = 0;
+    for (let i = 0; i < 12; i++) { num += (a[i] - ma) * (b[i] - mb); da += (a[i] - ma) ** 2; dbb += (b[i] - mb) ** 2; }
+    return num / Math.sqrt(da * dbb || 1);
+  };
+  let best = KEYS[0], bv = -2;
+  for (const k of KEYS) {
+    if (k.abc === 'Gb' || k.abc === 'Ebm') continue; // prefer F# / D#-free spellings
+    const prof = k.minor ? PROF_MIN : PROF_MAJ;
+    const rot = prof.map((_, i) => prof[((i - k.tonic) % 12 + 12) % 12]);
+    const v = corr(h, rot);
+    if (v > bv + 1e-9) { bv = v; best = k; }
+  }
+  return best;
+}
+function keyAlts(fifths) {
+  const a = {C:0,D:0,E:0,F:0,G:0,A:0,B:0};
+  if (fifths > 0) for (const L of 'FCGDAEB'.slice(0, fifths)) a[L] = 1;
+  if (fifths < 0) for (const L of 'BEADGCF'.slice(0, -fifths)) a[L] = -1;
+  return a;
+}
+function spell(midi, key, ka) {
+  const pc = ((midi % 12) + 12) % 12;
+  const mk = (L, alt) => ({L, alt, oct: Math.round((midi - alt - LPC[L]) / 12) - 1});
+  for (const L of LETTERS) if ((LPC[L] + ka[L] + 12) % 12 === pc) return mk(L, ka[L]);
+  if (key.minor && pc === (key.tonic + 11) % 12) {
+    const L = LETTERS[(LETTERS.indexOf(key.tLetter) + 6) % 7];
+    let alt = pc - LPC[L]; if (alt > 6) alt -= 12; if (alt < -6) alt += 12;
+    return mk(L, alt);
+  }
+  for (const L of LETTERS) if (LPC[L] === pc) return mk(L, 0);
+  const dir = key.fifths > 0 ? 1 : key.fifths < 0 ? -1 : (pc === 3 || pc === 10 ? -1 : 1);
+  const tpc = (pc - dir + 12) % 12;
+  const L = LETTERS.find(l => LPC[l] === tpc);
+  return mk(L, dir);
+}
+function abcPitch(sp) {
+  let s = sp.oct >= 5 ? sp.L.toLowerCase() : sp.L;
+  if (sp.oct > 5) s += "'".repeat(sp.oct - 5);
+  if (sp.oct < 4) s += ','.repeat(4 - sp.oct);
+  return s;
+}
+function noteName(sp, mode) {
+  const acc = sp.alt === 1 ? '♯' : sp.alt === -1 ? '♭' : sp.alt === 2 ? '𝄪' : sp.alt === -2 ? '𝄫' : '';
+  if (mode === 'heb') return HEB[sp.L] + acc + '‏';
+  if (mode === 'eng') return sp.L + acc;
+  return '';
+}
+
+// ---------- build ABC ----------
+function splitDur(len) {
+  const allowed = [16, 12, 8, 6, 4, 3, 2, 1];
+  const out = [];
+  while (len > 0) { const a = allowed.find(v => v <= len); out.push(a); len -= a; }
+  return out;
+}
+function buildAbc() {
+  const bpm = Math.max(30, Math.min(260, +$('bpm').value || 90));
+  const meter = $('meter').value;
+  const q = +$('quant').value;                       // grid size in 16ths
+  const transpose = +$('transpose').value;
+  const nameMode = $('names').value;
+  const measureLen = {'4/4':16,'3/4':12,'2/4':8,'6/8':12}[meter];
+  const beatLen = meter === '6/8' ? 6 : 4;
+  const unit = 60 / bpm / 4 * q;
+  const tn = notes.map(n => ({...n, midi: n.midi + transpose}));
+  const key = $('key').value === 'auto' ? detectKey(tn) : KEYS.find(k => k.abc === $('key').value);
+  const ka = keyAlts(key.fifths);
+
+  // quantise
+  const t0 = tn.length ? tn[0].start : 0;
+  const qn = [];
+  for (const n of tn) {
+    let s = Math.round((n.start - t0) / unit) * q;
+    let e = Math.round((n.end - t0) / unit) * q;
+    const prev = qn[qn.length - 1];
+    if (prev) {
+      if (s <= prev.s) s = prev.s + q;
+      if (prev.e > s) prev.e = s;
+      if (s - prev.e > 0 && s - prev.e <= q) prev.e = s;   // close tiny gaps (note decay)
+    }
+    if (e <= s) e = s + q;
+    qn.push({s, e, midi: n.midi});
+  }
+
+  // events incl. rests
+  const ev = [];
+  let pos = 0;
+  for (const n of qn) { if (n.s > pos) ev.push({rest: true, s: pos, e: n.s}); ev.push({...n}); pos = n.e; }
+  const total = Math.max(measureLen, Math.ceil(pos / measureLen) * measureLen);
+  if (pos < total) ev.push({rest: true, s: pos, e: total});
+
+  // clef
+  const mids = tn.map(n => n.midi).sort((a, b) => a - b);
+  const median = mids.length ? mids[Math.floor(mids.length / 2)] : 70;
+  const clef = median < 57 ? ' clef=bass' : '';
+
+  let body = '', bars = 0, acc = {};
+  const nameSeq = [];
+  for (const e of ev) {
+    let t = e.s, first = true;
+    const sp = e.rest ? null : spell(e.midi, key, ka);
+    if (sp && first) nameSeq.push({name: noteName(sp, 'heb'), eng: noteName(sp, 'eng'), bar: Math.floor(e.s / measureLen)});
+    while (t < e.e) {
+      const mEnd = (Math.floor(t / measureLen) + 1) * measureLen;
+      const segEnd = Math.min(e.e, mEnd);
+      for (const piece of splitDur(segEnd - t)) {
+        if (t % beatLen === 0 && body && !/[\s|]$/.test(body)) body += ' ';
+        let tok;
+        if (e.rest) tok = 'z';
+        else {
+          const id = sp.L + sp.oct;
+          const cur = id in acc ? acc[id] : ka[sp.L];
+          let pre = '';
+          if (sp.alt !== cur) { pre = sp.alt === 1 ? '^' : sp.alt === -1 ? '_' : sp.alt === 2 ? '^^' : sp.alt === -2 ? '__' : '='; acc[id] = sp.alt; }
+          tok = (first && nameMode !== 'none' ? `"_${noteName(sp, nameMode)}"` : '') + pre + abcPitch(sp);
+        }
+        tok += piece === 1 ? '' : piece;
+        t += piece;
+        if (!e.rest && t < e.e) tok += '-';
+        body += tok;
+        first = false;
+        if (t % measureLen === 0) {
+          bars++; acc = {};
+          body += ' |';
+          if (bars % measuresPerLine() === 0) body += '\n';
+        }
+      }
+    }
+  }
+  body = body.replace(/\s*\|\s*$/, ' |]');
+  const title = ($('title').value || 'מנגינה').replace(/[\r\n]/g, ' ');
+  const abc = `X:1\nT:${title}\nM:${meter}\nL:1/16\nQ:1/4=${bpm}\nK:${key.abc}${clef}\n%%annotationfont Arial 11\n${body}\n`;
+  return {abc, key, nameSeq, bars};
+}
+
+// ---------- render ----------
+const cursorControl = {
+  onStart() {}, onFinished() { document.querySelectorAll('#paper .hl').forEach(el => el.classList.remove('hl')); },
+  onEvent(ev) {
+    document.querySelectorAll('#paper .hl').forEach(el => el.classList.remove('hl'));
+    (ev.elements || []).forEach(set => set.forEach(el => el.classList.add('hl')));
+  },
+};
+function render() {
+  if (!notes.length) {
+    $('paper').innerHTML = '<p style="padding:20px;color:#666">לא זוהו תווים. נסו להגביר את "רגישות לשקט", לבחור כלי אחר, או להשתמש בהקלטה של כלי יחיד.</p>';
+    $('namesList').textContent = '';
+    drawRoll();
+    return;
+  }
+  const {abc, key, nameSeq, bars} = buildAbc();
+  showAbc(abc);
+  const tun = Math.round(analysis.tuning * 100);
+  $('info').innerHTML = `<span class="pill">${notes.length} תווים</span> <span class="pill">${bars} תיבות</span> <span class="pill">סולם: ${key.heb}</span> <span class="pill">כיוון ההקלטה: ${tun > 0 ? '+' : ''}${tun} סנט</span>`;
+  const mode = $('names').value === 'eng' ? 'eng' : 'name';
+  let html = '', lastBar = -1;
+  for (const n of nameSeq) {
+    if (lastBar >= 0 && n.bar !== lastBar) html += '<span class="m">|</span>';
+    html += `<span>${mode === 'eng' ? n.eng : n.name}</span> `;
+    lastBar = n.bar;
+  }
+  $('namesList').innerHTML = html;
+  drawRoll();
+}
+function showAbc(abc) {
+  currentAbc = abc;
+  $('abcText').value = abc;
+  visualObj = ABCJS.renderAbc('paper', abc, {responsive: 'resize', add_classes: true, staffwidth: window.innerWidth < 600 ? 420 : 900, paddingleft: 10, paddingright: 10})[0];
+  if (ABCJS.synth.supportsAudio()) {
+    if (!synthControl) {
+      synthControl = new ABCJS.synth.SynthController();
+      synthControl.load('#synth', cursorControl, {displayLoop: true, displayRestart: true, displayPlay: true, displayProgress: true, displayWarp: true});
+    }
+    const preset = PRESETS[$('preset').value];
+    // play back at sounding pitch (undo the notation transposition)
+    synthControl.setTune(visualObj, false, {program: preset.program, midiTranspose: -(+$('transpose').value)}).catch(e => console.warn(e));
+  }
+}
+
+// ---------- piano roll ----------
+function drawRoll() {
+  const cv = $('roll'), wrap = $('rollwrap');
+  if (!analysis) return;
+  const cs = getComputedStyle(document.documentElement);
+  const C = n => cs.getPropertyValue(n).trim();
+  const {frames, tuning} = analysis;
+  const dur = analysis.duration;
+  const pxs = 90;
+  const W = Math.max(wrap.clientWidth - 2, Math.ceil(dur * pxs)), H = 240;
+  const dpr = window.devicePixelRatio || 1;
+  cv.width = W * dpr; cv.height = H * dpr; cv.style.width = W + 'px'; cv.style.height = H + 'px';
+  const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.fillStyle = C('--roll-bg'); g.fillRect(0, 0, W, H);
+  let lo = 127, hi = 0;
+  for (const n of notes) { lo = Math.min(lo, n.midi); hi = Math.max(hi, n.midi); }
+  if (lo > hi) { lo = 60; hi = 84; }
+  lo -= 3; hi += 3;
+  const rowH = H / (hi - lo + 1);
+  const y = m => H - (m - lo + 1) * rowH;
+  const X = t => t * (W / dur);
+  g.font = '10px sans-serif';
+  for (let m = lo; m <= hi; m++) {
+    if (m % 12 === 0) { g.fillStyle = C('--roll-grid'); g.fillRect(0, y(m) + rowH - 1, W, 1); g.fillStyle = C('--muted'); g.fillText('C' + (m / 12 - 1), 3, y(m) + rowH - 3); }
+  }
+  for (let s = 0; s < dur; s += 1) { g.fillStyle = C('--roll-grid'); g.fillRect(X(s), 0, 1, H); if (s % 5 === 0) { g.fillStyle = C('--muted'); g.fillText(s + 's', X(s) + 2, 11); } }
+  g.fillStyle = C('--roll-dot');
+  const thr = analysis.refDb + (+$('silence').value);
+  for (const fr of frames) if (fr.f && fr.db > thr) { const m = fr.midi - tuning; if (m >= lo && m <= hi + 1) g.fillRect(X(fr.t) - 1, y(m) + rowH / 2 - 1, 2, 2); }
+  g.fillStyle = C('--accent');
+  for (const n of notes) {
+    const x0 = X(n.start), w = Math.max(2, X(n.end) - x0 - 1);
+    g.globalAlpha = 0.85; g.fillRect(x0, y(n.midi) + 1, w, Math.max(3, rowH - 2)); g.globalAlpha = 1;
+  }
+}
+function measuresPerLine() { return window.innerWidth < 600 ? 2 : 4; }
+let lastPerLine = measuresPerLine();
+window.addEventListener('resize', () => {
+  if (!analysis) return;
+  if (measuresPerLine() !== lastPerLine) { lastPerLine = measuresPerLine(); render(); } else drawRoll();
+});
+
+// offline support / installable app (only when served over http/https)
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(e => console.warn('SW', e)));
+}
+
+// ---------- controls ----------
+['silence', 'minNote', 'split'].forEach(id => $(id).addEventListener('change', resegment));
+['meter', 'quant', 'key', 'transpose', 'names'].forEach(id => $(id).addEventListener('change', render));
+$('bpm').addEventListener('change', () => { bpmManual = true; render(); });
+$('title').addEventListener('change', render);
+$('bpmAuto').addEventListener('click', () => { bpmManual = false; $('bpm').value = estimateBpm(notes); render(); });
+$('abcApply').addEventListener('click', () => showAbc($('abcText').value));
+
+function download(data, name, type) {
+  const blob = data instanceof Blob ? data : new Blob([data], {type});
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+const fname = ext => ($('title').value || 'מנגינה').replace(/[\\/:*?"<>|]/g, '_') + ext;
+$('dlAbc').addEventListener('click', () => download(currentAbc, fname('.abc'), 'text/plain;charset=utf-8'));
+$('dlSvg').addEventListener('click', () => {
+  const svg = $('paper').querySelector('svg'); if (!svg) return;
+  const c = svg.cloneNode(true); c.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+  c.querySelectorAll('.hl').forEach(el => el.classList.remove('hl'));
+  download('<?xml version="1.0" encoding="UTF-8"?>\n' + c.outerHTML, fname('.svg'), 'image/svg+xml');
+});
+$('dlMidi').addEventListener('click', () => {
+  let r = ABCJS.synth.getMidiFile(currentAbc, {midiOutputType: 'binary', chordsOff: true});
+  if (Array.isArray(r)) r = r[0];
+  download(new Blob([r], {type: 'audio/midi'}), fname('.mid'));
+});
+$('print').addEventListener('click', () => window.print());
+</script>
+</body>
+</html>
