@@ -508,31 +508,37 @@ function resegment() {
 }
 
 // ---------- tempo ----------
+// Tempo = the 16th-note grid that best explains the time between onsets.
+// Works on inter-onset intervals (robust to drift and to timing jitter), then
+// picks, among the good candidates, the one nearest a moderate tempo (~100).
+let bpmExact = null;   // unrounded estimate, used while the BPM field is untouched
 function estimateBpm(ns) {
   const on = ns.map(n => n.start);
   const iois = [];
-  for (let i = 1; i < on.length; i++) { const d = on[i] - on[i - 1]; if (d > 0.08 && d < 2.5) iois.push(d); }
-  if (iois.length < 3) return 90;
-  // mode of IOIs in log space
-  let best = 0, bestV = -1;
-  for (let l = Math.log2(0.08); l <= Math.log2(2.5); l += 0.005) {
-    let v = 0;
-    for (const d of iois) { const z = (Math.log2(d) - l) / 0.06; v += Math.exp(-0.5 * z * z); }
-    if (v > bestV) { bestV = v; best = l; }
+  for (let i = 1; i < on.length; i++) {
+    for (let k = 1; k <= 2 && i - k >= 0; k++) { const d = on[i] - on[i - k]; if (d > 0.07 && d < 3) iois.push(d); }
   }
-  let bpm = 60 / Math.pow(2, best);
-  while (bpm < 66) bpm *= 2;
-  while (bpm > 140) bpm /= 2;
-  // refine: minimise quantisation error on a 16th grid
-  const t0 = on[0];
-  let bestBpm = bpm, bestErr = Infinity;
-  for (let b = bpm * 0.92; b <= bpm * 1.08; b += 0.25) {
-    const u = 60 / b / 4;
-    let err = 0;
-    for (const t of on) { const q = (t - t0) / u; err += Math.abs(q - Math.round(q)); }
-    if (err < bestErr) { bestErr = err; bestBpm = b; }
-  }
-  return Math.round(bestBpm);
+  if (iois.length < 4) { bpmExact = null; return 90; }
+  const score = b => { const u = 60 / b / 4; let c = 0; for (const d of iois) c += Math.cos(2 * Math.PI * d / u); return c / iois.length; };
+  const bs = [], sc = [];
+  for (let b = 50; b <= 200; b += 0.5) { bs.push(b); sc.push(score(b)); }
+  const peaks = [];
+  for (let i = 1; i < bs.length - 1; i++) if (sc[i] >= sc[i - 1] && sc[i] >= sc[i + 1]) peaks.push(i);
+  if (!peaks.length) { bpmExact = null; return 90; }
+  const max = Math.max(...peaks.map(i => sc[i]));
+  const good = peaks.filter(i => sc[i] >= 0.4 * max);
+  // among plausible grids prefer the simplest notation (durations on quarters /
+  // eighths rather than odd 16ths), then a moderate tempo
+  const cost = b => {
+    const u = 60 / b / 4; let c = 0;
+    for (const d of iois) { const k = Math.round(d / u); c += k % 4 === 0 ? 0 : k % 2 === 0 ? 1 : 2; }
+    return c / iois.length + 2 * Math.abs(Math.log(b / 100)) + 2 * (1 - score(b) / max);
+  };
+  good.sort((i, j) => cost(bs[i]) - cost(bs[j]));
+  let best = bs[good[0]], bestSc = -Infinity;
+  for (let b = best - 0.6; b <= best + 0.6; b += 0.05) { const v = score(b); if (v > bestSc) { bestSc = v; best = b; } }
+  bpmExact = best;
+  return Math.round(best);
 }
 
 // ---------- key & spelling ----------
@@ -590,46 +596,132 @@ function noteName(sp, mode) {
 }
 
 // ---------- build ABC ----------
-function splitDur(len) {
-  const allowed = [16, 12, 8, 6, 4, 3, 2, 1];
+// Can a note/rest of length L (16ths) start at position p of the bar and be
+// written as ONE symbol, following standard engraving rules (no symbol hides a
+// beat, the half bar in 4/4 stays visible, dotted values start on the beat...)?
+function fitsAt(p, L, M, B, compound) {
+  if (p + L > M) return false;
+  if (L === 1) return true;
+  if (p === 0 && L === M) return true;
+  if (compound) {                                   // 6/8: beat = dotted quarter (6)
+    if (L % B === 0) return p % B === 0 && L === B;
+    if (Math.floor(p / B) !== Math.floor((p + L - 1) / B)) return false;
+    const r = p % B;
+    if (L === 4) return r === 0 || r === 2;
+    if (L === 3) return r === 0 || r === 3;
+    if (L === 2) return r % 2 === 0;
+    return false;
+  }
+  if (L >= B) {                                     // quarter or longer
+    if (p % B) return false;
+    if (L === 12) return p === 0;
+    if (![4, 6, 8].includes(L)) return false;
+    if (M === 16 && p < 8 && p + L > 8) return false;   // keep the middle of a 4/4 bar visible
+    if (L === 8 && M === 16) return p % 8 === 0;
+    return true;
+  }
+  if (Math.floor(p / B) !== Math.floor((p + L - 1) / B)) return false;   // shorter than a beat: stay inside it
+  if (L === 3) return p % B === 0 || p % B === 1;
+  if (L === 2) return p % 2 === 0;
+  return false;
+}
+// Split a span [p, end) inside one bar into correctly aligned symbol lengths.
+function splitAligned(p, end, M, B, compound) {
   const out = [];
-  while (len > 0) { const a = allowed.find(v => v <= len); out.push(a); len -= a; }
+  while (p < end) {
+    const L = [16, 12, 8, 6, 4, 3, 2, 1].find(l => l <= end - p && fitsAt(p, l, M, B, compound));
+    out.push(L); p += L;
+  }
   return out;
 }
+
+// seconds -> 16th-note grid. Onsets are rounded to the grid; a note lasts until
+// the next onset unless there is a clear silence, in which case its end is
+// rounded UP (wind players release early; the written value is the longer one).
+function quantise(tn, bpm, q, M, B) {
+  const unit = 60 / bpm / 4;                         // one 16th in seconds
+  const beatSec = unit * B;
+  const g = Math.max(q, 2);                         // rests snap to at least eighths
+  // grid: predicted time of 16th #k is a + k*unit; a follows the player
+  let a = tn[0].start;
+  const qn = [];
+  for (let i = 0; i < tn.length; i++) {
+    const n = tn[i];
+    let s = Math.round((n.start - a) / unit / q) * q;
+    const prev = qn[qn.length - 1];
+    if (prev && s <= prev.s) s = prev.s + q;
+    a += 0.25 * (n.start - (a + s * unit));        // follow slow tempo drift (phase only)
+    qn.push({s, midi: n.midi, endPos: (n.end - a) / unit});
+  }
+  for (let i = 0; i < qn.length; i++) {
+    const n = qn[i], nx = qn[i + 1];
+    if (nx) {
+      const gapSec = tn[i + 1].start - tn[i].end;
+      let e = nx.s;
+      if (gapSec > 0.45 * beatSec) {
+        e = Math.ceil((n.endPos - 0.3) / g) * g;
+        e = Math.max(n.s + q, Math.min(e, nx.s));
+        if (nx.s - e < g) e = nx.s;                 // no rests shorter than the grid
+        const nb = Math.ceil(e / B) * B;            // let the rest start on a beat
+        if (e % B && nb - e <= B / 2 && nb <= nx.s) e = nb;
+      }
+      n.e = e;
+    } else {
+      n.e = Math.max(n.s + q, Math.ceil((n.endPos - 0.3) / B) * B);   // last note: to the end of its beat
+    }
+  }
+  return qn;
+}
+
+// Choose where the first note falls in the bar (pickup / anacrusis) so that
+// long notes land on strong beats.
+function choosePickup(qn, M, B) {
+  const score = o => {
+    let sc = 0;
+    for (const n of qn) {
+      const pos = (n.s + o) % M, len = Math.min(n.e - n.s, M);
+      const w = pos === 0 ? 3 : (M === 16 && pos === 8) ? 1.5 : pos % B === 0 ? 1 : 0;
+      sc += w * len;
+      const bar = Math.floor((n.s + o) / M), endBar = Math.floor((n.e + o - 1) / M);
+      if (endBar !== bar) sc -= 0.5 * len;          // notes tied over barlines are a bad sign
+    }
+    return sc;
+  };
+  const base = score(0);
+  let best = 0, bestSc = base;
+  for (let o = B; o < M; o += B) { const s = score(o); if (s > bestSc) { bestSc = s; best = o; } }
+  return bestSc > base * 1.15 + 2 ? best : 0;
+}
+
 function buildAbc() {
-  const bpm = Math.max(30, Math.min(260, +$('bpm').value || 90));
+  const shown = Math.max(30, Math.min(260, +$('bpm').value || 90));
+  const bpm = (!bpmManual && bpmExact && Math.round(bpmExact) === shown) ? bpmExact : shown;
   const meter = $('meter').value;
   const q = +$('quant').value;                       // grid size in 16ths
   const transpose = +$('transpose').value;
   const nameMode = $('names').value;
-  const measureLen = {'4/4':16,'3/4':12,'2/4':8,'6/8':12}[meter];
-  const beatLen = meter === '6/8' ? 6 : 4;
-  const unit = 60 / bpm / 4 * q;
+  const M = {'4/4':16,'3/4':12,'2/4':8,'6/8':12}[meter];
+  const compound = meter === '6/8';
+  const B = compound ? 6 : 4;
   const tn = notes.map(n => ({...n, midi: n.midi + transpose}));
   const key = $('key').value === 'auto' ? detectKey(tn) : KEYS.find(k => k.abc === $('key').value);
   const ka = keyAlts(key.fifths);
 
-  // quantise
-  const t0 = tn.length ? tn[0].start : 0;
-  const qn = [];
-  for (const n of tn) {
-    let s = Math.round((n.start - t0) / unit) * q;
-    let e = Math.round((n.end - t0) / unit) * q;
-    const prev = qn[qn.length - 1];
-    if (prev) {
-      if (s <= prev.s) s = prev.s + q;
-      if (prev.e > s) prev.e = s;
-      if (s - prev.e > 0 && s - prev.e <= q) prev.e = s;   // close tiny gaps (note decay)
-    }
-    if (e <= s) e = s + q;
-    qn.push({s, e, midi: n.midi});
-  }
+  const qn = quantise(tn, bpm, q, M, B);
+  const o = choosePickup(qn, M, B);
+  const last = qn[qn.length - 1];
+  const barEnd = Math.ceil((last.e + o) / M) * M - o;
+  if (barEnd - last.e < M / 2) last.e = barEnd;
 
-  // events incl. rests
+  // events incl. rests, positioned so that bar lines fall on multiples of M
   const ev = [];
-  let pos = 0;
-  for (const n of qn) { if (n.s > pos) ev.push({rest: true, s: pos, e: n.s}); ev.push({...n}); pos = n.e; }
-  const total = Math.max(measureLen, Math.ceil(pos / measureLen) * measureLen);
+  let pos = o;
+  for (const n of qn) {
+    const s = n.s + o, e = n.e + o;
+    if (s > pos) ev.push({rest: true, s: pos, e: s});
+    ev.push({s, e, midi: n.midi}); pos = e;
+  }
+  const total = Math.ceil(pos / M) * M;
   if (pos < total) ev.push({rest: true, s: pos, e: total});
 
   // clef
@@ -637,42 +729,54 @@ function buildAbc() {
   const median = mids.length ? mids[Math.floor(mids.length / 2)] : 70;
   const clef = median < 57 ? ' clef=bass' : '';
 
-  let body = '', bars = 0, acc = {};
-  const nameSeq = [];
+  const perLine = measuresPerLine();
+  let body = '', acc = {}, lyr = [];
+  const nameSeq = [], badPieces = [];
+  // note names go in lyric lines (w:) so the renderer makes room for them
+  const flushLyrics = () => {
+    if (nameMode !== 'none' && lyr.some(x => x !== '*')) body += '\nw: ' + lyr.join(' ');
+    lyr = [];
+  };
   for (const e of ev) {
     let t = e.s, first = true;
     const sp = e.rest ? null : spell(e.midi, key, ka);
-    if (sp && first) nameSeq.push({name: noteName(sp, 'heb'), eng: noteName(sp, 'eng'), bar: Math.floor(e.s / measureLen)});
+    if (sp) nameSeq.push({name: noteName(sp, 'heb'), eng: noteName(sp, 'eng'), bar: Math.floor(e.s / M)});
     while (t < e.e) {
-      const mEnd = (Math.floor(t / measureLen) + 1) * measureLen;
-      const segEnd = Math.min(e.e, mEnd);
-      for (const piece of splitDur(segEnd - t)) {
-        if (t % beatLen === 0 && body && !/[\s|]$/.test(body)) body += ' ';
+      const barStart = Math.floor(t / M) * M;
+      const segEnd = Math.min(e.e, barStart + M);
+      for (const piece of splitAligned(t - barStart, segEnd - barStart, M, B, compound)) {
+        if (!fitsAt(t - barStart, piece, M, B, compound)) badPieces.push(`${t}+${piece}`);
+        if ((t - barStart) % B === 0 && body && !/[\s|]$/.test(body)) body += ' ';
         let tok;
-        if (e.rest) tok = 'z';
+        if (e.rest) tok = piece === M ? 'Z' : 'z' + (piece === 1 ? '' : piece);
         else {
           const id = sp.L + sp.oct;
           const cur = id in acc ? acc[id] : ka[sp.L];
           let pre = '';
           if (sp.alt !== cur) { pre = sp.alt === 1 ? '^' : sp.alt === -1 ? '_' : sp.alt === 2 ? '^^' : sp.alt === -2 ? '__' : '='; acc[id] = sp.alt; }
-          tok = (first && nameMode !== 'none' ? `"_${noteName(sp, nameMode)}"` : '') + pre + abcPitch(sp);
+          tok = pre + abcPitch(sp) + (piece === 1 ? '' : piece);
+          lyr.push(first ? (noteName(sp, nameMode) || '*') : '*');
+          if (t + piece < e.e) tok += '-';
         }
-        tok += piece === 1 ? '' : piece;
         t += piece;
-        if (!e.rest && t < e.e) tok += '-';
         body += tok;
         first = false;
-        if (t % measureLen === 0) {
-          bars++; acc = {};
+        if (t % M === 0) {
+          acc = {};
           body += ' |';
-          if (bars % measuresPerLine() === 0) body += '\n';
+          const fullBars = t / M - (o > 0 ? 1 : 0);
+          if (fullBars > 0 && fullBars % perLine === 0) { flushLyrics(); body += '\n'; }
         }
       }
     }
   }
   body = body.replace(/\s*\|\s*$/, ' |]');
+  flushLyrics();
+  const bars = Math.round((total - o) / M);
   const title = ($('title').value || 'מנגינה').replace(/[\r\n]/g, ' ');
-  const abc = `X:1\nT:${title}\nM:${meter}\nL:1/16\nQ:1/4=${bpm}\nK:${key.abc}${clef}\n%%annotationfont Arial 11\n${body}\n`;
+  const abc = `X:1\nT:${title}\nM:${meter}\nL:1/16\nQ:1/4=${shown}\nK:${key.abc}${clef}\n%%vocalfont Arial 12\n${body}\n`;
+  // exposed for the automated score tests (tests/score-tests.js)
+  window.lastScore = {title, abc, events: ev, pickup: o, firstPos: o, badPieces};
   return {abc, key, nameSeq, bars};
 }
 
