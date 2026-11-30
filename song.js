@@ -36,7 +36,16 @@
   const tick = () => new Promise(r => setTimeout(r));
 
   async function analyze(x, onProgress) {
-    const opt = Object.assign({lambda: 0.04, gamma: 1}, window.__songOpts || {});   // tuning hooks for experiments
+    const opt = Object.assign({lambda: window.NNPitch ? 0.08 : 0.04, gamma: 1, nn: true, nnLowW: true}, window.__songOpts || {});   // tuning hooks for experiments
+    // neural pitch map (Spotify Basic Pitch): 264 bins per frame, 3 per semitone from A0, hop 256 samples
+    let contours = null;
+    if (opt.nn && window.NNPitch) {
+      try {
+        contours = await window.NNPitch.contours(x, opt.modelUrl || 'lib/nn/model.json', p => onProgress(0.5 * p, 'רשת נוירונים מזהה צלילים…'));
+      } catch (e) { console.warn('neural pitch model failed, using classic salience', e); contours = null; }
+    }
+    const P0 = contours ? 0.5 : 0, PS = contours ? 0.5 : 1;   // progress range left for the rest
+    const prog = (p, m) => onProgress(P0 + PS * p, m);
     const fft = makeFFT(N);
     const win = new Float64Array(N);
     for (let i = 0; i < N; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / N);
@@ -79,7 +88,7 @@
         const idx = pm.map((m, j) => j).sort((a, b) => pm[b] - pm[a]).slice(0, 40).sort((a, b) => a - b);
         peaksF.push(Float32Array.from(idx.map(j => pf[j]))); peaksM.push(Float32Array.from(idx.map(j => pm[j])));
       } else { peaksF.push(Float32Array.from(pf)); peaksM.push(Float32Array.from(pm)); }
-      if (i % 150 === 0) { onProgress(0.6 * i / nFrames, 'מנתח את הספקטרום…'); await tick(); }
+      if (i % 150 === 0) { prog(0.6 * i / nFrames, 'מנתח את הספקטרום…'); await tick(); }
     }
 
     // ---- 2. tuning (deviation of all partials from equal temperament) ----
@@ -92,7 +101,7 @@
     const tuning = (sx || sy) ? Math.atan2(sy, sx) / (2 * Math.PI) : 0;
 
     // ---- 3. melody: harmonic-sum salience + Viterbi path ----
-    onProgress(0.62, 'מאתר את המנגינה…'); await tick();
+    prog(0.62, 'מאתר את המנגינה…'); await tick();
     const sal = new Float32Array(MEL_BINS);
     const path = new Int16Array(nFrames), back = new Array(nFrames);
     const pathSal = new Float32Array(nFrames), dominance = new Float32Array(nFrames);
@@ -108,7 +117,17 @@
     for (let i = 0; i < nFrames; i++) {
       sal.fill(0); h1.fill(0);
       const F = peaksF[i], Mg = peaksM[i];
-      for (let j = 0; j < F.length; j++) {
+      if (contours) {
+        // learned pitch salience: sample the network's contour map at each 20-cent bin
+        const c0 = contours[Math.min(contours.length - 1, 2 * i)], c1 = contours[Math.min(contours.length - 1, 2 * i + 1)];
+        if (c0) for (let b = 0; b < MEL_BINS; b++) {
+          // contour bin k is centred on midi 21 + (k - 1)/3 (measured with pure tones)
+          const k = (45 + b / 5 + tuning - 21) * 3 + 1, k0 = Math.floor(k), fr = k - k0;
+          const v0 = c0[k0] * (1 - fr) + (c0[k0 + 1] || 0) * fr, v1 = c1 ? c1[k0] * (1 - fr) + (c1[k0 + 1] || 0) * fr : 0;
+          sal[b] = Math.max(v0, v1) * (opt.nnLowW ? lowW[b] : 1);
+        }
+      }
+      if (!contours) for (let j = 0; j < F.length; j++) {
         const f = F[j]; if (f < MEL_F0 * 0.97 || f > 5000) continue;
         let w = Mg[j];
         for (let h = 1; h <= 8; h++, w *= 0.8) {
@@ -125,7 +144,7 @@
       }
       // a candidate whose own fundamental is weak is usually an octave-below
       // ghost of a higher note (or of an accompaniment chord): down-weight it
-      for (let b = 0; b < MEL_BINS; b++) sal[b] *= lowW[b] * (sal[b] > 0 ? Math.min(1, 0.25 + 2.5 * h1[b] / sal[b]) : 0);
+      if (!contours) for (let b = 0; b < MEL_BINS; b++) sal[b] *= lowW[b] * (sal[b] > 0 ? Math.min(1, 0.25 + 2.5 * h1[b] / sal[b]) : 0);
       let smax = 0; for (let b = 0; b < MEL_BINS; b++) if (sal[b] > smax) smax = sal[b];
       salStore[i] = Float32Array.from(sal);
       // distance transform: gv[b] = max_b' S[b'] - LAMBDA*|b-b'|
@@ -138,7 +157,7 @@
       for (let b = 0; b < MEL_BINS; b++) { const e = smax > 0 ? Math.pow(sal[b] / smax, opt.gamma) : 0; S[b] = e + (i ? gv[b] : 0); bp[b] = gi[b]; if (S[b] > top) top = S[b]; }
       for (let b = 0; b < MEL_BINS; b++) S[b] -= top;
       back[i] = bp;
-      if (i % 300 === 0) { onProgress(0.62 + 0.15 * i / nFrames, 'מאתר את המנגינה…'); await tick(); }
+      if (i % 300 === 0) { prog(0.62 + 0.15 * i / nFrames, 'מאתר את המנגינה…'); await tick(); }
     }
     let best = 0; for (let b = 1; b < MEL_BINS; b++) if (S[b] > S[best]) best = b;
     for (let i = nFrames - 1; i >= 0; i--) { path[i] = best; best = back[i][best]; }
@@ -159,13 +178,16 @@
     for (let i = 0; i < nFrames; i++) {
       const midi = 45 + path[i] / 5 + tuning;
       const db = 20 * Math.log10(pathSal[i] + 1e-9);
-      frames[i] = {t: i * HOP_SEC, f: 440 * Math.pow(2, (midi - 69) / 12), conf: 0.45 + dominance[i], db, midi};
+      // the network rates every sounding note, so how much the melody "stands out" is
+      // weaker evidence there: its own probability (db) carries the decision
+      const conf = contours ? 0.65 + 0.35 * dominance[i] : 0.45 + dominance[i];
+      frames[i] = {t: i * HOP_SEC, f: 440 * Math.pow(2, (midi - 69) / 12), conf, db, midi};
     }
     const dbs = frames.map(f => f.db).sort((a, b) => a - b);
     const refDb = dbs[Math.floor(dbs.length * 0.95)] || 0;
 
     // ---- 4. beats: onset envelope + dynamic programming (Ellis 2007) ----
-    onProgress(0.8, 'מזהה את הקצב…'); await tick();
+    prog(0.8, 'מזהה את הקצב…'); await tick();
     const o = new Float32Array(nFrames);
     { const W = 8; let sum = 0; const q = [];
       for (let i = 0; i < nFrames; i++) {
@@ -212,7 +234,7 @@
     const bpm = ibis.length ? 60 / ibis[Math.floor(ibis.length / 2)] : 100;
 
     // ---- 5. per-beat chroma -> chords, low salience -> bass ----
-    onProgress(0.9, 'מזהה אקורדים ובס…'); await tick();
+    prog(0.9, 'מזהה אקורדים ובס…'); await tick();
     const nb = Math.max(0, beats.length - 1);
     const chroma = [], bassSal = [], beatEnergy = new Float32Array(nb);
     for (let k = 0; k < nb; k++) {
@@ -280,8 +302,8 @@
       return BASS_LO + bi;
     });
 
-    onProgress(1, ''); await tick();
-    return {frames, tuning, refDb, hopSec: HOP_SEC, song: {beats, bpm, chords, bass}};
+    prog(1, ''); await tick();
+    return {frames, tuning, refDb, hopSec: HOP_SEC, neural: !!contours, song: {beats, bpm, chords, bass}};
   }
 
   window.SongAnalysis = {analyze};

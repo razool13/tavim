@@ -1,6 +1,6 @@
 // Service worker: makes the app installable and usable offline.
 // Bump VERSION whenever app files change so phones pick up the update.
-const VERSION = 'v4';
+const VERSION = 'v5';
 const APP_CACHE = 'notes-app-' + VERSION;
 const RUNTIME_CACHE = 'notes-runtime';          // instrument sounds for playback
 const APP_FILES = [
@@ -46,9 +46,13 @@ self.addEventListener('fetch', e => {
     return;
   }
 
-  // Own files: cache first.
+  // Own files: cache first. The neural model (lib/nn, ~3 MB) is only needed in
+  // full-song mode, so it is cached on first use rather than at install.
   if (url.origin === self.location.origin) {
-    e.respondWith(caches.match(req, {ignoreSearch: true}).then(hit => hit || fetch(req)));
+    e.respondWith(caches.match(req, {ignoreSearch: true}).then(hit => hit || fetch(req).then(res => {
+      if (res.ok && url.pathname.includes('/lib/nn/')) { const copy = res.clone(); caches.open(APP_CACHE).then(c => c.put(req, copy)); }
+      return res;
+    })));
     return;
   }
 
