@@ -15,6 +15,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="stylesheet" href="lib/abcjs-audio.css">
 <script src="lib/abcjs-basic-min.js"></script>
+<script src="song.js"></script>
 <style>
 :root{
   --bg:#f6f5f2; --card:#ffffff; --text:#1d1d1f; --muted:#6b6b70; --border:#e3e1dc;
@@ -67,6 +68,9 @@ select,input[type=number],input[type=text]{font:inherit;color:var(--text);backgr
 canvas{display:block}
 .names{direction:rtl;font-size:17px;word-spacing:4px;line-height:2}
 .names .m{color:var(--muted);margin:0 4px}
+.chords{display:grid;grid-template-columns:repeat(4,1fr);border-left:2px solid var(--border)}
+.chords .cbar{padding:8px 10px;border-right:2px solid var(--border);border-bottom:1px solid var(--border);font-weight:600;font-size:16px;min-height:40px}
+@media (max-width:600px){ .chords{grid-template-columns:repeat(2,1fr)} }
 .hint{font-size:13px;color:var(--muted)}
 details summary{cursor:pointer;color:var(--muted);font-size:14px}
 #results{display:none}
@@ -99,6 +103,7 @@ audio{width:100%;max-width:420px}
           <option value="alto">חלילית אלט</option>
           <option value="voice">שירה / קול</option>
           <option value="general">כללי (טווח רחב)</option>
+          <option value="song">שיר מלא עם ליווי (מנגינה + אקורדים + בס)</option>
         </select>
       </label>
     </div>
@@ -137,6 +142,9 @@ audio{width:100%;max-width:420px}
         <label class="f">הפרדת תווים חוזרים
           <select id="split"><option value="99">כבוי</option><option value="8">מעטה</option><option value="5" selected>רגילה</option><option value="3">רבה</option></select>
         </label>
+        <label class="f" id="layersWrap" style="display:none">מה להציג
+          <select id="layers"><option value="all" selected>מנגינה + אקורדים + בס</option><option value="chords">מנגינה + אקורדים</option><option value="melody">מנגינה בלבד</option></select>
+        </label>
         <label class="f">כותרת
           <input type="text" id="title">
         </label>
@@ -149,13 +157,18 @@ audio{width:100%;max-width:420px}
       <div class="row" style="margin-bottom:12px">
         <div id="synth" style="flex:1;min-width:260px"></div>
       </div>
-      <div class="paper" id="paper"></div>
+      <div class="paper" id="paper" dir="ltr"></div>
       <div class="row top">
         <button id="dlMidi">⬇ הורדת MIDI</button>
         <button id="dlAbc">⬇ הורדת ABC</button>
         <button id="dlSvg">⬇ הורדת SVG</button>
         <button id="print">🖨 הדפסה / PDF</button>
       </div>
+    </div>
+
+    <div class="card" id="chordsCard" style="display:none">
+      <h2>אקורדים לפי תיבות</h2>
+      <div class="chords" id="chordsList" dir="ltr"></div>
     </div>
 
     <div class="card">
@@ -186,6 +199,7 @@ const PRESETS = {
   alto:    {min: 330, max: 1800, program: 74, transpose: 0},
   voice:   {min: 75,  max: 1100, program: 52, transpose: 0},
   general: {min: 60,  max: 2600, program: 0,  transpose: 0},
+  song:    {min: 110, max: 1320, program: 73, transpose: 0, song: true},
 };
 const LETTERS = ['C','D','E','F','G','A','B'];
 const LPC = {C:0,D:2,E:4,F:5,G:7,A:9,B:11};
@@ -340,7 +354,9 @@ async function runAnalysis(blob) {
     setStatus('ממיר לערוץ אחד…', 0.05);
     const samples = await toMono(buf);
     const preset = PRESETS[$('preset').value];
-    analysis = await detectPitches(samples, preset, p => setStatus('מזהה גבהי צליל… ' + Math.round(p * 100) + '%', 0.05 + p * 0.9));
+    analysis = preset.song
+      ? await SongAnalysis.analyze(samples, (p, msg) => setStatus((msg || 'מנתח…') + ' ' + Math.round(p * 100) + '%', 0.05 + p * 0.9))
+      : await detectPitches(samples, preset, p => setStatus('מזהה גבהי צליל… ' + Math.round(p * 100) + '%', 0.05 + p * 0.9));
     analysis.duration = buf.duration;
     setStatus('');
     $('results').style.display = 'block';
@@ -418,12 +434,22 @@ async function detectPitches(x, preset, onProgress) {
 }
 
 // ---------- segmentation ----------
+// dB below the loudest part of the recording that still counts as melody.
+// Full songs: the accompaniment never goes quiet, so the melody must stand
+// clearly above it (measured on test songs: melody > -1.6 dB, backing < -4 dB).
+function silenceThreshold() {
+  const v = $('silence').value;
+  if (analysis && analysis.song) return {'-24': -2.5, '-32': -4, '-42': -7}[v] ?? -4;
+  return +v;
+}
 function resegment() {
   if (!analysis) return;
   const {frames, tuning, refDb} = analysis;
-  const silence = +$('silence').value;
-  const minFrames = Math.max(2, Math.round(+$('minNote').value / 1000 / HOP_SEC));
-  const splitDb = +$('split').value;
+  const silence = silenceThreshold();
+  const hop = analysis.hopSec || HOP_SEC;
+  const minFrames = Math.max(2, Math.round(+$('minNote').value / 1000 / hop));
+  // full songs: drums make the melody's loudness pulse, so only a clear re-attack splits a note
+  const splitDb = analysis.song ? Math.max(+$('split').value, 10) : +$('split').value;
   const n = frames.length;
   // raw rounded pitch per frame
   const raw = new Int16Array(n);
@@ -468,7 +494,8 @@ function resegment() {
     const sg = segs[idx], prev = segs[idx - 1], next = segs[idx + 1];
     if (sg.p === -1) {
       // short gap: extend previous note, keep next note articulated
-      if (prev && prev.p !== -1) { prev.e = sg.e; if (next) next.art = true; segs.splice(idx, 1); }
+      // (in a full song a gap of a few frames is a drum hit masking the melody, not a new attack)
+      if (prev && prev.p !== -1) { prev.e = sg.e; if (next && !(analysis.song && sg.e - sg.s < 4)) next.art = true; segs.splice(idx, 1); }
       else if (next) { next.s = sg.s; segs.splice(idx, 1); }
       else { sg.p = -2; segs.splice(idx, 1); if (prev) prev.e = sg.e; }
       continue;
@@ -502,8 +529,11 @@ function resegment() {
     }
     segs = out;
   }
-  notes = segs.filter(s => s.p >= 0).map(s => ({start: frames[s.s].t - HOP_SEC / 2, end: frames[s.e - 1].t + HOP_SEC / 2, midi: s.p}));
-  if (!bpmManual) $('bpm').value = estimateBpm(notes);
+  notes = segs.filter(s => s.p >= 0).map(s => ({start: frames[s.s].t - hop / 2, end: frames[s.e - 1].t + hop / 2, midi: s.p}));
+  if (!bpmManual) {
+    if (analysis.song) { bpmExact = songBpm(); $('bpm').value = Math.round(bpmExact); }
+    else $('bpm').value = estimateBpm(notes);
+  }
   render();
 }
 
@@ -638,20 +668,32 @@ function splitAligned(p, end, M, B, compound) {
 // seconds -> 16th-note grid. Onsets are rounded to the grid; a note lasts until
 // the next onset unless there is a clear silence, in which case its end is
 // rounded UP (wind players release early; the written value is the longer one).
-function quantise(tn, bpm, q, M, B) {
+// posOf (optional) maps a time in seconds to a 16th position (full-song mode:
+// derived from the tracked beats, so tempo changes are followed exactly).
+function quantise(tn, bpm, q, M, B, posOf) {
+  if (!tn.length) return [];
   const unit = 60 / bpm / 4;                         // one 16th in seconds
   const beatSec = unit * B;
   const g = Math.max(q, 2);                         // rests snap to at least eighths
-  // grid: predicted time of 16th #k is a + k*unit; a follows the player
+  // solo mode grid: predicted time of 16th #k is a + k*unit; a follows the player
   let a = tn[0].start;
   const qn = [];
   for (let i = 0; i < tn.length; i++) {
     const n = tn[i];
-    let s = Math.round((n.start - a) / unit / q) * q;
+    let s, endPos;
+    if (posOf) {
+      s = Math.round(posOf(n.start) / q) * q;
+      endPos = posOf(n.end);
+    } else {
+      s = Math.round((n.start - a) / unit / q) * q;
+    }
     const prev = qn[qn.length - 1];
     if (prev && s <= prev.s) s = prev.s + q;
-    a += 0.25 * (n.start - (a + s * unit));        // follow slow tempo drift (phase only)
-    qn.push({s, midi: n.midi, endPos: (n.end - a) / unit});
+    if (!posOf) {
+      a += 0.25 * (n.start - (a + s * unit));      // follow slow tempo drift (phase only)
+      endPos = (n.end - a) / unit;
+    }
+    qn.push({s, midi: n.midi, endPos});
   }
   for (let i = 0; i < qn.length; i++) {
     const n = qn[i], nx = qn[i + 1];
@@ -674,8 +716,9 @@ function quantise(tn, bpm, q, M, B) {
 }
 
 // Choose where the first note falls in the bar (pickup / anacrusis) so that
-// long notes land on strong beats.
-function choosePickup(qn, M, B) {
+// long notes - and chord changes / bass attacks in full-song mode - land on
+// strong beats.
+function choosePickup(qn, M, B, accents = []) {
   const score = o => {
     let sc = 0;
     for (const n of qn) {
@@ -685,12 +728,80 @@ function choosePickup(qn, M, B) {
       const bar = Math.floor((n.s + o) / M), endBar = Math.floor((n.e + o - 1) / M);
       if (endBar !== bar) sc -= 0.5 * len;          // notes tied over barlines are a bad sign
     }
+    for (const p of accents) {                       // chord changes belong on downbeats
+      const pos = (p + o) % M;
+      sc += pos === 0 ? 12 : (M === 16 && pos === 8) ? 4 : 0;
+    }
     return sc;
   };
   const base = score(0);
   let best = 0, bestSc = base;
   for (let o = B; o < M; o += B) { const s = score(o); if (s > bestSc) { bestSc = s; best = o; } }
   return bestSc > base * 1.15 + 2 ? best : 0;
+}
+
+// quarter-note tempo of the tracked beats (the beat is a quarter in simple
+// meters and a dotted quarter in 6/8)
+function songBpm() {
+  const b = analysis.song.bpm;
+  return $('meter').value === '6/8' ? b * 1.5 : b;
+}
+
+function chordLabel(c, shift, key, ka) {
+  const sp = spell(60 + ((c.root + shift) % 12 + 12) % 12, key, ka);
+  return sp.L + (sp.alt === 1 ? '#' : sp.alt === -1 ? 'b' : '') + (c.minor ? 'm' : '');
+}
+
+// Write one voice's events as ABC, bar by bar (tokens + lyric syllables).
+function emitVoice(ev, ctx) {
+  const {M, B, compound, key, ka, nameMode, chordAt, splitAt, nBars} = ctx;
+  const bars = Array.from({length: nBars}, () => ({s: '', lyr: []}));
+  const nameSeq = [], badPieces = [];
+  let acc = {}, curBar = -1, si = 0;
+  for (const e of ev) {
+    let t = e.s, first = true;
+    const sp = e.rest ? null : spell(e.midi, key, ka);
+    if (sp) nameSeq.push({name: noteName(sp, 'heb'), eng: noteName(sp, 'eng'), bar: Math.floor(e.s / M)});
+    while (t < e.e) {
+      const bi = Math.floor(t / M), barStart = bi * M;
+      if (bi !== curBar) { acc = {}; curBar = bi; }
+      let segEnd = Math.min(e.e, barStart + M);
+      while (si < splitAt.length && splitAt[si] <= t) si++;
+      if (si < splitAt.length && splitAt[si] < segEnd) segEnd = splitAt[si];   // chord change: start a new symbol there
+      for (const piece of splitAligned(t - barStart, segEnd - barStart, M, B, compound)) {
+        if (!fitsAt(t - barStart, piece, M, B, compound)) badPieces.push(`${t}+${piece}`);
+        const bar = bars[bi];
+        if ((t - barStart) % B === 0 && bar.s && !bar.s.endsWith(' ')) bar.s += ' ';
+        let tok = chordAt.has(t) ? `"${chordAt.get(t)}"` : '';
+        if (e.rest) tok += 'z' + (piece === 1 ? '' : piece);
+        else {
+          const id = sp.L + sp.oct;
+          const cur = id in acc ? acc[id] : ka[sp.L];
+          let pre = '';
+          if (sp.alt !== cur) { pre = sp.alt === 1 ? '^' : sp.alt === -1 ? '_' : sp.alt === 2 ? '^^' : sp.alt === -2 ? '__' : '='; acc[id] = sp.alt; }
+          tok += pre + abcPitch(sp) + (piece === 1 ? '' : piece);
+          bar.lyr.push(first ? (noteName(sp, nameMode) || '*') : '*');
+          if (t + piece < e.e) tok += '-';
+        }
+        bar.s += tok;
+        t += piece;
+        first = false;
+      }
+    }
+  }
+  return {bars, nameSeq, badPieces};
+}
+
+// note list -> events covering [from, total) with rests in the gaps
+function withRests(list, from, total) {
+  const ev = [];
+  let pos = from;
+  for (const n of list) {
+    if (n.s > pos) ev.push({rest: true, s: pos, e: n.s});
+    ev.push({s: n.s, e: n.e, midi: n.midi}); pos = n.e;
+  }
+  if (pos < total) ev.push({rest: true, s: pos, e: total});
+  return ev;
 }
 
 function buildAbc() {
@@ -703,81 +814,137 @@ function buildAbc() {
   const M = {'4/4':16,'3/4':12,'2/4':8,'6/8':12}[meter];
   const compound = meter === '6/8';
   const B = compound ? 6 : 4;
+  const song = analysis.song;
+  const layers = song ? $('layers').value : 'melody';
   const tn = notes.map(n => ({...n, midi: n.midi + transpose}));
-  const key = $('key').value === 'auto' ? detectKey(tn) : KEYS.find(k => k.abc === $('key').value);
-  const ka = keyAlts(key.fifths);
+  const shift = ((transpose % 12) + 12) % 12;        // chords / bass follow the transposition (octaves ignored)
+  const bassShift = shift > 6 ? shift - 12 : shift;
 
-  const qn = quantise(tn, bpm, q, M, B);
-  const o = choosePickup(qn, M, B);
-  const last = qn[qn.length - 1];
-  const barEnd = Math.ceil((last.e + o) / M) * M - o;
-  if (barEnd - last.e < M / 2) last.e = barEnd;
-
-  // events incl. rests, positioned so that bar lines fall on multiples of M
-  const ev = [];
-  let pos = o;
-  for (const n of qn) {
-    const s = n.s + o, e = n.e + o;
-    if (s > pos) ev.push({rest: true, s: pos, e: s});
-    ev.push({s, e, midi: n.midi}); pos = e;
+  // ---- full-song mode: time -> position through the tracked beats ----
+  let posOf = null, beatPosQ = null, k0 = 0, kEnd = 0;
+  if (song) {
+    const bt = song.beats;
+    const beatIndex = t => {                          // fractional beat number of time t
+      if (bt.length < 2) return 0;
+      if (t <= bt[0]) return (t - bt[0]) / (bt[1] - bt[0]);
+      const L = bt.length - 1;
+      if (t >= bt[L]) return L + (t - bt[L]) / (bt[L] - bt[L - 1]);
+      let lo = 0, hi = L;
+      while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (bt[mid] <= t) lo = mid; else hi = mid; }
+      return lo + (t - bt[lo]) / (bt[lo + 1] - bt[lo]);
+    };
+    const firstBassK = song.bass.findIndex(b => b != null);
+    let lastBassK = -1; song.bass.forEach((b, k) => { if (b != null) lastBassK = k; });
+    const firstT = Math.min(tn.length ? tn[0].start : Infinity, layers !== 'melody' && firstBassK >= 0 ? bt[firstBassK] : Infinity);
+    k0 = isFinite(firstT) ? Math.max(0, Math.floor(beatIndex(firstT) + 0.25)) : 0;
+    const lastMel = tn.length ? Math.ceil(beatIndex(tn[tn.length - 1].end)) : 0;
+    kEnd = Math.min(song.chords.length, Math.max(lastMel, layers !== 'melody' ? lastBassK + 1 : 0));
+    const useMap = Math.round(songBpm()) === shown && !bpmManual;
+    const unit = 60 / bpm / 4;
+    posOf = useMap ? (t => (beatIndex(t) - k0) * B) : (t => (t - bt[k0]) / unit);
+    beatPosQ = k => Math.round(posOf(bt[k]));
   }
-  const total = Math.ceil(pos / M) * M;
-  if (pos < total) ev.push({rest: true, s: pos, e: total});
 
-  // clef
-  const mids = tn.map(n => n.midi).sort((a, b) => a - b);
-  const median = mids.length ? mids[Math.floor(mids.length / 2)] : 70;
-  const clef = median < 57 ? ' clef=bass' : '';
+  const qn = quantise(tn, bpm, q, M, B, posOf);
 
-  const perLine = measuresPerLine();
-  let body = '', acc = {}, lyr = [];
-  const nameSeq = [], badPieces = [];
-  // note names go in lyric lines (w:) so the renderer makes room for them
-  const flushLyrics = () => {
-    if (nameMode !== 'none' && lyr.some(x => x !== '*')) body += '\nw: ' + lyr.join(' ');
-    lyr = [];
-  };
-  for (const e of ev) {
-    let t = e.s, first = true;
-    const sp = e.rest ? null : spell(e.midi, key, ka);
-    if (sp) nameSeq.push({name: noteName(sp, 'heb'), eng: noteName(sp, 'eng'), bar: Math.floor(e.s / M)});
-    while (t < e.e) {
-      const barStart = Math.floor(t / M) * M;
-      const segEnd = Math.min(e.e, barStart + M);
-      for (const piece of splitAligned(t - barStart, segEnd - barStart, M, B, compound)) {
-        if (!fitsAt(t - barStart, piece, M, B, compound)) badPieces.push(`${t}+${piece}`);
-        if ((t - barStart) % B === 0 && body && !/[\s|]$/.test(body)) body += ' ';
-        let tok;
-        if (e.rest) tok = piece === M ? 'Z' : 'z' + (piece === 1 ? '' : piece);
-        else {
-          const id = sp.L + sp.oct;
-          const cur = id in acc ? acc[id] : ka[sp.L];
-          let pre = '';
-          if (sp.alt !== cur) { pre = sp.alt === 1 ? '^' : sp.alt === -1 ? '_' : sp.alt === 2 ? '^^' : sp.alt === -2 ? '__' : '='; acc[id] = sp.alt; }
-          tok = pre + abcPitch(sp) + (piece === 1 ? '' : piece);
-          lyr.push(first ? (noteName(sp, nameMode) || '*') : '*');
-          if (t + piece < e.e) tok += '-';
-        }
-        t += piece;
-        body += tok;
-        first = false;
-        if (t % M === 0) {
-          acc = {};
-          body += ' |';
-          const fullBars = t / M - (o > 0 ? 1 : 0);
-          if (fullBars > 0 && fullBars % perLine === 0) { flushLyrics(); body += '\n'; }
-        }
-      }
+  // chords (one per beat) -> changes; bass (one per beat) -> notes merged inside a bar
+  const chordChanges = [], bassNotes = [];
+  let key;
+  if (song && layers !== 'melody') {
+    let prev = null;
+    for (let k = k0; k < kEnd; k++) {
+      const c = song.chords[k];
+      if (!c) continue;
+      const id = c.root + (c.minor ? 'm' : '');
+      if (id !== prev) { chordChanges.push({pos: beatPosQ(k), c}); prev = id; }
     }
   }
-  body = body.replace(/\s*\|\s*$/, ' |]');
-  flushLyrics();
-  const bars = Math.round((total - o) / M);
+  if (song && layers === 'all') {
+    const raw = [];
+    for (let k = k0; k < kEnd; k++) if (song.bass[k] != null) raw.push({s: beatPosQ(k), e: beatPosQ(k + 1), midi: song.bass[k] + bassShift});
+    const med = raw.map(n => n.midi).sort((a, b) => a - b)[Math.floor(raw.length / 2)];
+    const oct = med != null && med < 40 ? 12 : 0;      // write low bass an octave up (bass-guitar convention)
+    for (const n of raw) {
+      const last = bassNotes[bassNotes.length - 1];
+      if (last && last.midi === n.midi + oct && last.e === n.s && Math.floor(last.s / M) === Math.floor((n.e - 1) / M)) last.e = n.e;
+      else bassNotes.push({s: n.s, e: n.e, midi: n.midi + oct});
+    }
+  }
+  // key from melody plus harmony
+  {
+    const kn = tn.slice();
+    for (const ch of chordChanges) for (const iv of [0, ch.c.minor ? 3 : 4, 7]) kn.push({midi: ch.c.root + iv + shift, start: 0, end: 0.3});
+    for (const b of bassNotes) kn.push({midi: b.midi, start: 0, end: 0.1 * (b.e - b.s)});
+    key = $('key').value === 'auto' ? detectKey(kn) : KEYS.find(k => k.abc === $('key').value);
+  }
+  const ka = keyAlts(key.fifths);
+
+  const o = choosePickup(qn, M, B, chordChanges.map(c => c.pos));
+  if (!song && qn.length) {                          // solo: hold the final note to the end of the bar
+    const last = qn[qn.length - 1];
+    const barEnd = Math.ceil((last.e + o) / M) * M - o;
+    if (barEnd - last.e < M / 2) last.e = barEnd;
+  }
+  const shiftO = list => list.map(n => ({...n, s: n.s + o, e: n.e + o}));
+  const mel = shiftO(qn), bassL = shiftO(bassNotes);
+  const chordPos = chordChanges.map(c => ({pos: c.pos + o, label: chordLabel(c.c, shift, key, ka)}));
+  const start = song ? o : (mel.length ? mel[0].s : o);
+  let end = Math.max(start + 1, ...mel.map(n => n.e), ...bassL.map(n => n.e), ...chordPos.map(c => c.pos + B));
+  const total = Math.ceil(end / M) * M;
+  const nBars = total / M;
+
+  const chordAt = new Map(chordPos.filter(c => c.pos >= start && c.pos < total).map(c => [c.pos, c.label]));
+  const splitAt = [...chordAt.keys()].sort((a, b) => a - b);
+  const ctx = {M, B, compound, key, ka, nameMode, chordAt, splitAt, nBars};
+
+  // clef for the melody
+  const mids = tn.map(n => n.midi).sort((a, b) => a - b);
+  const median = mids.length ? mids[Math.floor(mids.length / 2)] : 70;
+  const melClef = median < 57 ? 'bass' : 'treble';
+
+  const melEv = withRests(mel, start, total);
+  const mv = emitVoice(melEv, ctx);
+  const voices = [{id: 1, bars: mv.bars, names: true, clef: melClef}];
+  if (song && layers === 'all') {
+    const bv = emitVoice(withRests(bassL, start, total), {...ctx, chordAt: new Map(), nameMode: 'none'});
+    voices.push({id: 2, bars: bv.bars, names: false, clef: 'bass'});
+  }
+  const multi = voices.length > 1;
+
+  // lines of perLine bars (the pickup bar rides along on the first line)
+  const perLine = measuresPerLine();
+  const firstBar = Math.floor(start / M);
+  const lines = [];
+  for (let a = firstBar; a < nBars;) {
+    const b = Math.min(nBars, a + perLine + (a === firstBar && start % M ? 1 : 0));
+    lines.push([a, b]); a = b;
+  }
+  let body = '';
+  lines.forEach(([a, b], li) => {
+    const end = li === lines.length - 1 ? ' |]' : ' |';
+    for (const v of voices) {
+      body += (multi ? `[V:${v.id}] ` : '') + v.bars.slice(a, b).map(x => x.s.trim()).join(' | ') + end + '\n';
+      if (v.names && nameMode !== 'none') {
+        const ly = v.bars.slice(a, b).flatMap(x => x.lyr);
+        if (ly.some(x => x !== '*')) body += 'w: ' + ly.join(' ') + '\n';
+      }
+    }
+  });
+
+  const bars = nBars - firstBar - (start % M ? 1 : 0);
   const title = ($('title').value || 'מנגינה').replace(/[\r\n]/g, ' ');
-  const abc = `X:1\nT:${title}\nM:${meter}\nL:1/16\nQ:1/4=${shown}\nK:${key.abc}${clef}\n%%vocalfont Arial 12\n${body}\n`;
-  // exposed for the automated score tests (tests/score-tests.js)
-  window.lastScore = {title, abc, events: ev, pickup: o, firstPos: o, badPieces};
-  return {abc, key, nameSeq, bars};
+  let head = `X:1\nT:${title}\nM:${meter}\nL:1/16\nQ:1/4=${shown}\n%%vocalfont Arial 12\n`;
+  if (multi) head += `%%staves [1 2]\nK:${key.abc}\nV:1 clef=${melClef}\nV:2 clef=bass\n%%MIDI program 33\n`;
+  else head += `K:${key.abc}${melClef === 'bass' ? ' clef=bass' : ''}\n`;
+  const abc = head + body;
+
+  // chord chart: chord changes per bar
+  const chordSeq = [];
+  for (let b = firstBar; b < nBars; b++) chordSeq.push(chordPos.filter(c => Math.floor(c.pos / M) === b).map(c => c.label));
+
+  // exposed for the automated tests (tests/score-tests.js, tests/song-tests.js)
+  window.lastScore = {title, abc, events: melEv, pickup: o, firstPos: o, badPieces: mv.badPieces, chords: chordPos, bass: bassL, M, B, k0};
+  return {abc, key, nameSeq: mv.nameSeq, bars, chordSeq: song && layers !== 'melody' ? chordSeq : null};
 }
 
 // ---------- render ----------
@@ -789,16 +956,25 @@ const cursorControl = {
   },
 };
 function render() {
-  if (!notes.length) {
+  $('layersWrap').style.display = analysis && analysis.song ? '' : 'none';
+  if (!notes.length && !(analysis && analysis.song)) {
     $('paper').innerHTML = '<p style="padding:20px;color:#666">לא זוהו תווים. נסו להגביר את "רגישות לשקט", לבחור כלי אחר, או להשתמש בהקלטה של כלי יחיד.</p>';
     $('namesList').textContent = '';
     drawRoll();
     return;
   }
-  const {abc, key, nameSeq, bars} = buildAbc();
+  const {abc, key, nameSeq, bars, chordSeq} = buildAbc();
   showAbc(abc);
   const tun = Math.round(analysis.tuning * 100);
   $('info').innerHTML = `<span class="pill">${notes.length} תווים</span> <span class="pill">${bars} תיבות</span> <span class="pill">סולם: ${key.heb}</span> <span class="pill">כיוון ההקלטה: ${tun > 0 ? '+' : ''}${tun} סנט</span>`;
+  $('chordsCard').style.display = chordSeq ? '' : 'none';
+  if (chordSeq) {
+    let last = '';
+    $('chordsList').innerHTML = chordSeq.map(cs => {
+      if (cs.length) last = cs[cs.length - 1];
+      return `<span class="cbar">${cs.length ? cs.join(' ') : '%'}</span>`;
+    }).join('');
+  }
   const mode = $('names').value === 'eng' ? 'eng' : 'name';
   let html = '', lastBar = -1;
   for (const n of nameSeq) {
@@ -851,7 +1027,7 @@ function drawRoll() {
   }
   for (let s = 0; s < dur; s += 1) { g.fillStyle = C('--roll-grid'); g.fillRect(X(s), 0, 1, H); if (s % 5 === 0) { g.fillStyle = C('--muted'); g.fillText(s + 's', X(s) + 2, 11); } }
   g.fillStyle = C('--roll-dot');
-  const thr = analysis.refDb + (+$('silence').value);
+  const thr = analysis.refDb + silenceThreshold();
   for (const fr of frames) if (fr.f && fr.db > thr) { const m = fr.midi - tuning; if (m >= lo && m <= hi + 1) g.fillRect(X(fr.t) - 1, y(m) + rowH / 2 - 1, 2, 2); }
   g.fillStyle = C('--accent');
   for (const n of notes) {
@@ -873,10 +1049,16 @@ if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
 
 // ---------- controls ----------
 ['silence', 'minNote', 'split'].forEach(id => $(id).addEventListener('change', resegment));
-['meter', 'quant', 'key', 'transpose', 'names'].forEach(id => $(id).addEventListener('change', render));
+['meter', 'quant', 'key', 'transpose', 'names', 'layers'].forEach(id => $(id).addEventListener('change', render));
+$('meter').addEventListener('change', () => { if (analysis && analysis.song && !bpmManual) { bpmExact = songBpm(); $('bpm').value = Math.round(bpmExact); render(); } });
 $('bpm').addEventListener('change', () => { bpmManual = true; render(); });
 $('title').addEventListener('change', render);
-$('bpmAuto').addEventListener('click', () => { bpmManual = false; $('bpm').value = estimateBpm(notes); render(); });
+$('bpmAuto').addEventListener('click', () => {
+  bpmManual = false;
+  if (analysis && analysis.song) { bpmExact = songBpm(); $('bpm').value = Math.round(bpmExact); }
+  else $('bpm').value = estimateBpm(notes);
+  render();
+});
 $('abcApply').addEventListener('click', () => showAbc($('abcText').value));
 
 function download(data, name, type) {
