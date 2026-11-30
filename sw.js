@@ -1,6 +1,6 @@
 // Service worker: makes the app installable and usable offline.
 // Bump VERSION whenever app files change so phones pick up the update.
-const VERSION = 'v3';
+const VERSION = 'v4';
 const APP_CACHE = 'notes-app-' + VERSION;
 const RUNTIME_CACHE = 'notes-runtime';          // instrument sounds for playback
 const APP_FILES = [

@@ -36,6 +36,7 @@
   const tick = () => new Promise(r => setTimeout(r));
 
   async function analyze(x, onProgress) {
+    const opt = Object.assign({lambda: 0.04, gamma: 1}, window.__songOpts || {});   // tuning hooks for experiments
     const fft = makeFFT(N);
     const win = new Float64Array(N);
     for (let i = 0; i < N; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / N);
@@ -97,7 +98,7 @@
     const pathSal = new Float32Array(nFrames), dominance = new Float32Array(nFrames);
     const salStore = new Array(nFrames);
     let S = new Float64Array(MEL_BINS), gv = new Float64Array(MEL_BINS), gi = new Int16Array(MEL_BINS);
-    const LAMBDA = 0.04;                               // cost per 20-cent bin of pitch jump
+    const LAMBDA = opt.lambda;                         // cost per 20-cent bin of pitch jump
     const tuneBins = tuning * 5;
     // the melody is normally the upper voice: low candidates (where bass lines
     // and their strong harmonics live) get less weight, full weight from ~350 Hz
@@ -134,7 +135,7 @@
       for (let b = MEL_BINS - 1; b >= 0; b--) { const c = v - LAMBDA; if (S[b] >= c) { v = S[b]; vi = b; } else v = c; if (v > gv[b]) { gv[b] = v; gi[b] = vi; } }
       const bp = new Int16Array(MEL_BINS);
       let top = -Infinity;
-      for (let b = 0; b < MEL_BINS; b++) { const e = smax > 0 ? sal[b] / smax : 0; S[b] = e + (i ? gv[b] : 0); bp[b] = gi[b]; if (S[b] > top) top = S[b]; }
+      for (let b = 0; b < MEL_BINS; b++) { const e = smax > 0 ? Math.pow(sal[b] / smax, opt.gamma) : 0; S[b] = e + (i ? gv[b] : 0); bp[b] = gi[b]; if (S[b] > top) top = S[b]; }
       for (let b = 0; b < MEL_BINS; b++) S[b] -= top;
       back[i] = bp;
       if (i % 300 === 0) { onProgress(0.62 + 0.15 * i / nFrames, 'מאתר את המנגינה…'); await tick(); }

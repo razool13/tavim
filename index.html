@@ -436,10 +436,11 @@ async function detectPitches(x, preset, onProgress) {
 // ---------- segmentation ----------
 // dB below the loudest part of the recording that still counts as melody.
 // Full songs: the accompaniment never goes quiet, so the melody must stand
-// clearly above it (measured on test songs: melody > -1.6 dB, backing < -4 dB).
+// above it. -8 dB recovered the most melody on a real recording (Jingle Bells,
+// Kevin MacLeod); -4 dB keeps backing-only intros clean on synthetic songs.
 function silenceThreshold() {
   const v = $('silence').value;
-  if (analysis && analysis.song) return {'-24': -2.5, '-32': -4, '-42': -7}[v] ?? -4;
+  if (analysis && analysis.song) return {'-24': -4, '-32': -8, '-42': -11}[v] ?? -8;
   return +v;
 }
 function resegment() {
