@@ -81,8 +81,9 @@ export async function runOne(m, human = false) {
   $('transpose').value = '0';
   $('preset').value = 'flute';
   const sr = 44100;
-  handleFile(encodeWav(synth(m, sr, human), sr), m.name);
-  for (let i = 0; i < 100 && (!window.lastScore || window.lastScore.title !== m.name || $('status').textContent); i++) await new Promise(r => setTimeout(r, 100));
+  // run the pipeline and wait for it (timer polling is throttled in background pages)
+  $('title').value = m.name; bpmManual = false;
+  await runAnalysis(encodeWav(synth(m, sr, human), sr));
   const sc = window.lastScore;
   const got = normalise(sc.events.filter(e => e.s >= sc.firstPos).map(e => [e.rest ? null : e.midi, e.e - e.s]));
   // the final note may legitimately be held to the end of the bar

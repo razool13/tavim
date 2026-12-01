@@ -33,16 +33,47 @@
     };
   }
 
-  const tick = () => new Promise(r => setTimeout(r));
+  // Yield to the browser between chunks of work. MessageChannel is used instead of
+  // setTimeout because browsers throttle timers in background tabs (down to once a
+  // minute), which made an analysis crawl when the user switched tabs.
+  const tick = (() => {
+    const ch = new MessageChannel(), q = [];
+    ch.port1.onmessage = () => { const r = q.shift(); if (r) r(); };
+    return () => new Promise(r => { q.push(r); ch.port2.postMessage(0); });
+  })();
+
+  // Fast note decoding from the network's note map (88 keys, hop 256): for every
+  // key, a note lasts while its probability stays above frameThr and a new note
+  // starts at an onset peak above onsetThr. Linear in the length of the song.
+  function decodeNotes(fr, on, frameThr, onsetThr, minLen) {
+    const T = fr.length, sec = 256 / SR, out = [];
+    for (let k = 0; k < 88; k++) {
+      let start = -1, amp = 0;
+      const close = t => { if (t - start >= minLen) out.push({startTimeSeconds: start * sec, durationSeconds: (t - start) * sec, pitchMidi: k + 21, amplitude: amp}); };
+      for (let t = 0; t <= T; t++) {
+        const v = t < T ? fr[t][k] : 0;
+        if (v > frameThr) {
+          if (start < 0) { start = t; amp = v; continue; }
+          const o = on[t] ? on[t][k] : 0;
+          if (o > onsetThr && o >= (on[t - 1] ? on[t - 1][k] : 0) && o >= (on[t + 1] ? on[t + 1][k] : 0) && t - start >= minLen) {
+            close(t); start = t; amp = v;
+          } else if (v > amp) amp = v;
+        } else if (start >= 0) { close(t); start = -1; }
+      }
+    }
+    return out.sort((a, b) => a.startTimeSeconds - b.startTimeSeconds);
+  }
 
   async function analyze(x, onProgress) {
-    const opt = Object.assign({lambda: window.NNPitch ? 0.08 : 0.04, gamma: 1, nn: true, nnLowW: true}, window.__songOpts || {});   // tuning hooks for experiments
+    const opt = Object.assign({lambda: window.NNPitch ? 0.08 : 0.04, gamma: 1, nn: true, nnLowW: true, lowHz: 350, nnSrc: 'contours'}, window.__songOpts || {});   // tuning hooks for experiments
     // neural pitch map (Spotify Basic Pitch): 264 bins per frame, 3 per semitone from A0, hop 256 samples
-    let contours = null;
+    let contours = null, nnOnsets = null, nnFrames = null;
     if (opt.nn && window.NNPitch) {
       try {
-        contours = await window.NNPitch.contours(x, opt.modelUrl || 'lib/nn/model.json', p => onProgress(0.5 * p, 'רשת נוירונים מזהה צלילים…'));
-      } catch (e) { console.warn('neural pitch model failed, using classic salience', e); contours = null; }
+        const url = opt.modelUrl || 'lib/nn/model.json', pr = p => onProgress(0.5 * p, 'רשת נוירונים מזהה צלילים…');
+        if (window.NNPitch.analyze) { const r = await window.NNPitch.analyze(x, url, pr); contours = r.contours; nnOnsets = r.onsets; nnFrames = r.frames; }
+        else contours = await window.NNPitch.contours(x, url, pr);
+      } catch (e) { console.warn('neural pitch model failed, using classic salience', e); contours = null; nnOnsets = null; }
     }
     const P0 = contours ? 0.5 : 0, PS = contours ? 0.5 : 1;   // progress range left for the rest
     const prog = (p, m) => onProgress(P0 + PS * p, m);
@@ -112,7 +143,7 @@
     // the melody is normally the upper voice: low candidates (where bass lines
     // and their strong harmonics live) get less weight, full weight from ~350 Hz
     const lowW = new Float32Array(MEL_BINS);
-    for (let b = 0; b < MEL_BINS; b++) lowW[b] = Math.min(1, 0.3 + 0.7 * (b * 20 / 1200) / Math.log2(350 / MEL_F0));
+    for (let b = 0; b < MEL_BINS; b++) lowW[b] = Math.min(1, 0.3 + 0.7 * (b * 20 / 1200) / Math.log2(Math.max(opt.lowHz, MEL_F0 * 1.01) / MEL_F0));
     const h1 = new Float32Array(MEL_BINS);           // contribution of the fundamental alone
     for (let i = 0; i < nFrames; i++) {
       sal.fill(0); h1.fill(0);
@@ -123,8 +154,15 @@
         if (c0) for (let b = 0; b < MEL_BINS; b++) {
           // contour bin k is centred on midi 21 + (k - 1)/3 (measured with pure tones)
           const k = (45 + b / 5 + tuning - 21) * 3 + 1, k0 = Math.floor(k), fr = k - k0;
-          const v0 = c0[k0] * (1 - fr) + (c0[k0 + 1] || 0) * fr, v1 = c1 ? c1[k0] * (1 - fr) + (c1[k0 + 1] || 0) * fr : 0;
-          sal[b] = Math.max(v0, v1) * (opt.nnLowW ? lowW[b] : 1);
+          let v = Math.max(c0[k0] * (1 - fr) + (c0[k0 + 1] || 0) * fr, c1 ? c1[k0] * (1 - fr) + (c1[k0 + 1] || 0) * fr : 0);
+          if (opt.nnSrc !== 'contours' && nnFrames) {
+            // the network's note map (88 keys): cleaner per note, spread over +-50 cents
+            const midi = 45 + b / 5 + tuning, key = Math.round(midi), d = midi - key, w = Math.cos(Math.PI * d) ** 2;
+            const f0 = nnFrames[2 * i], f1 = nnFrames[2 * i + 1], kk = key - 21;
+            const nv = kk >= 0 && kk < 88 ? Math.max(f0 ? f0[kk] : 0, f1 ? f1[kk] : 0) * w : 0;
+            v = opt.nnSrc === 'frames' ? nv : 0.5 * (v + nv);
+          }
+          sal[b] = v * (opt.nnLowW ? lowW[b] : 1);
         }
       }
       if (!contours) for (let j = 0; j < F.length; j++) {
@@ -303,7 +341,22 @@
     });
 
     prog(1, ''); await tick();
-    return {frames, tuning, refDb, hopSec: HOP_SEC, neural: !!contours, song: {beats, bpm, chords, bass}};
+    // onset probability of a given midi note at analysis frame i (network hop is half ours)
+    const onsetAt = nnOnsets ? (i, midi) => {
+      const k = Math.round(midi) - 21; if (k < 0 || k > 87) return 0;
+      const a = nnOnsets[2 * i], b = nnOnsets[2 * i + 1];
+      return Math.max(a ? a[k] : 0, b ? b[k] : 0);
+    } : null;
+    // Basic Pitch's own polyphonic notes (all instruments), for the "highest voice"
+    // melody; decoded on first use only (it is the slowest step)
+    let polyCache;
+    const getPolyNotes = () => {
+      if (polyCache !== undefined) return polyCache;
+      polyCache = null;
+      if (nnFrames && nnOnsets) polyCache = decodeNotes(nnFrames, nnOnsets, opt.frameThresh ?? 0.3, opt.onsetThresh ?? 0.5, opt.minNoteLen ?? 11);
+      return polyCache;
+    };
+    return {frames, tuning, refDb, hopSec: HOP_SEC, neural: !!contours, onsetAt, getPolyNotes, song: {beats, bpm, chords, bass}};
   }
 
   window.SongAnalysis = {analyze};

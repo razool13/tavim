@@ -98,8 +98,9 @@ export async function runOne(song, human = false) {
   $('quant').value = '1'; $('key').value = 'auto'; $('transpose').value = '0'; $('layers').value = 'all';
   const sr = 44100;
   window.lastScore = null;
-  handleFile(encodeWav(synth(song, sr, human), sr), song.name);
-  for (let i = 0; i < 300 && (!window.lastScore || window.lastScore.title !== song.name || $('status').textContent); i++) await new Promise(r => setTimeout(r, 100));
+  // run the pipeline and wait for it (timer polling is throttled in background pages)
+  $('title').value = song.name; bpmManual = false;
+  await runAnalysis(encodeWav(synth(song, sr, human), sr));
   const sc = window.lastScore, M = sc.M;
   const res = {name: song.name + (human ? ' (human)' : ''), tempo: +$('bpm').value};
   res.tempoOk = Math.abs(res.tempo / song.bpm - 1) < 0.03;

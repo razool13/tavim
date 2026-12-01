@@ -64,6 +64,13 @@ select,input[type=number],input[type=text]{font:inherit;color:var(--text);backgr
 .pill{display:inline-block;background:var(--accent-soft);color:var(--text);border-radius:20px;padding:3px 11px;font-size:13px}
 .paper{background:var(--paper);border-radius:10px;padding:8px;color:#000;overflow:hidden}
 .paper svg .abcjs-note.hl, .paper svg .abcjs-rest.hl{fill:#2f6fde}
+.editor{margin-top:10px;border:1px solid var(--accent);border-radius:12px;padding:10px 12px;background:var(--card);position:sticky;bottom:8px;z-index:5;box-shadow:0 4px 18px rgba(0,0,0,.18)}
+.ed-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}
+.ed-head button{padding:4px 10px}
+.ed-row{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+.ed-row button{padding:6px 10px;font-size:14px}
+.ed-row button.on{background:var(--accent);border-color:var(--accent);color:var(--accent-text)}
+.paper svg .sel{fill:#e0442b !important;stroke:#e0442b}
 .rollwrap{overflow-x:auto;border:1px solid var(--border);border-radius:10px;background:var(--roll-bg)}
 canvas{display:block}
 .names{direction:rtl;font-size:17px;word-spacing:4px;line-height:2}
@@ -78,7 +85,7 @@ details summary{cursor:pointer;color:var(--muted);font-size:14px}
 audio{width:100%;max-width:420px}
 @media print{
   body{background:#fff}
-  .wrap > *:not(#results), #results > .card:not(.sheet), .sheet .row, .sheet h2{display:none !important}
+  .wrap > *:not(#results), #results > .card:not(.sheet), .sheet .row, .sheet h2, .sheet .hint, .editor{display:none !important}
   .card{border:0;padding:0}
 }
 </style>
@@ -157,7 +164,30 @@ audio{width:100%;max-width:420px}
       <div class="row" style="margin-bottom:12px">
         <div id="synth" style="flex:1;min-width:260px"></div>
       </div>
+      <p class="hint" style="margin:0 0 8px">טיפ: לחצו על תו בפרטיטורה כדי לתקן אותו: גובה, אורך, מחיקה או הוספה.</p>
       <div class="paper" id="paper" dir="ltr"></div>
+      <div class="editor" id="editor" hidden>
+        <div class="ed-head"><b id="edTitle"></b><button id="edClose" aria-label="סגירה">✕</button></div>
+        <div class="ed-row" id="edPitch">
+          <button data-ed="pitch" data-v="1">▲ חצי טון</button>
+          <button data-ed="pitch" data-v="-1">▼ חצי טון</button>
+          <button data-ed="pitch" data-v="12">▲ אוקטבה</button>
+          <button data-ed="pitch" data-v="-12">▼ אוקטבה</button>
+        </div>
+        <div class="ed-row" id="edDur"></div>
+        <div class="ed-row">
+          <button data-ed="move" data-v="-1">הקדם</button>
+          <button data-ed="move" data-v="1">אחר</button>
+          <button data-ed="join">חבר לתו הבא</button>
+          <button data-ed="del">מחק (הפוך להפסקה)</button>
+          <button data-ed="insert">הוסף תו כאן</button>
+        </div>
+        <div class="ed-row">
+          <button data-ed="undo">↶ בטל פעולה</button>
+          <button data-ed="reset">אפס את כל התיקונים</button>
+          <span class="hint" id="edMsg"></span>
+        </div>
+      </div>
       <div class="row top">
         <button id="dlMidi">⬇ הורדת MIDI</button>
         <button id="dlAbc">⬇ הורדת ABC</button>
@@ -389,6 +419,13 @@ async function toMono(buf) {
   return out.getChannelData(0);
 }
 
+// Yield to the browser (not throttled in background tabs, unlike setTimeout).
+const yieldToBrowser = (() => {
+  const ch = new MessageChannel(), q = [];
+  ch.port1.onmessage = () => { const r = q.shift(); if (r) r(); };
+  return () => new Promise(r => { q.push(r); ch.port2.postMessage(0); });
+})();
+
 // ---------- pitch detection (YIN) ----------
 async function detectPitches(x, preset, onProgress) {
   const tauMin = Math.max(2, Math.floor(SR / preset.max));
@@ -434,7 +471,7 @@ async function detectPitches(x, preset, onProgress) {
       }
     }
     frames[i] = {t: (off + W / 2) / SR, f, conf, db, midi: f ? 69 + 12 * Math.log2(f / 440) : 0};
-    if (i % 600 === 0) { onProgress(i / nFrames); await new Promise(r => setTimeout(r)); }
+    if (i % 600 === 0) { onProgress(i / nFrames); await yieldToBrowser(); }
   }
   // tuning offset (circular mean of deviations from equal temperament)
   let sx = 0, sy = 0;
@@ -451,6 +488,44 @@ async function detectPitches(x, preset, onProgress) {
 // Full songs: the accompaniment never goes quiet, so the melody must stand
 // above it. -8 dB recovered the most melody on a real recording (Jingle Bells,
 // Kevin MacLeod); -4 dB keeps backing-only intros clean on synthetic songs.
+// how the melody of a full song is found: 'track' = pitch-line tracking,
+// 'skyline' = highest voice among the network's polyphonic notes
+function melodyMode() { return window.__melodyMode || 'auto'; }
+// Melody as the highest voice: a note is dropped when a clearly audible higher
+// note covers most of it; the survivors are made monophonic.
+function skylineMelody(poly) {
+  const o = Object.assign({lo: 55, hi: 96, ampRatio: 0.5, cover: 0.5}, window.__skyOpts || {});
+  const ns = poly.filter(n => n.pitchMidi >= o.lo && n.pitchMidi <= o.hi)
+    .map(n => ({start: n.startTimeSeconds, end: n.startTimeSeconds + n.durationSeconds, midi: n.pitchMidi, amp: n.amplitude}))
+    .sort((a, b) => a.start - b.start);
+  const keep = [];
+  for (let i = 0; i < ns.length; i++) {
+    const n = ns[i], dur = n.end - n.start;
+    let covered = 0;
+    for (let j = 0; j < ns.length; j++) {
+      const m = ns[j];
+      if (m.start >= n.end) break;
+      if (j === i || m.midi <= n.midi || m.end <= n.start || m.amp < o.ampRatio * n.amp) continue;
+      covered += Math.min(n.end, m.end) - Math.max(n.start, m.start);
+    }
+    if (covered < o.cover * dur) keep.push(n);
+  }
+  // monophonic: a later note cuts the earlier one; simultaneous starts keep the higher
+  keep.sort((a, b) => a.start - b.start || b.midi - a.midi);
+  const out = [];
+  for (const n of keep) {
+    const last = out[out.length - 1];
+    if (last && n.start - last.start < 0.03) continue;
+    if (last && last.end > n.start) last.end = n.start;
+    out.push({start: n.start, end: n.end, midi: n.midi});
+  }
+  return out.filter(n => n.end - n.start > 0.04);
+}
+// onset probability above which a held note is split into a repeated note
+// (off by default: on the real-song benchmark it helped piano / band songs but
+// over-split sung and brass melodies, a net loss; the highest-voice melody already
+// separates repeated notes where that matters)
+function onsetSplit() { return window.__onsetThr ?? 1; }
 function silenceThreshold() {
   const v = $('silence').value;
   if (analysis && analysis.song) return {'-24': -4, '-32': -8, '-42': -11}[v] ?? -8;
@@ -458,6 +533,7 @@ function silenceThreshold() {
 }
 function resegment() {
   if (!analysis) return;
+  dropEdits();
   const {frames, tuning, refDb} = analysis;
   const silence = silenceThreshold();
   const hop = analysis.hopSec || HOP_SEC;
@@ -543,7 +619,41 @@ function resegment() {
     }
     segs = out;
   }
+  // full songs with the neural model: a new attack of the SAME note (repeated notes,
+  // e.g. "A A A") shows up as an onset peak inside a held segment, so split there
+  if (analysis.onsetAt && onsetSplit() < 1) {
+    const out = [], thr = onsetSplit();
+    for (const sg of segs) {
+      if (sg.p < 0) { out.push(sg); continue; }
+      const midi = sg.p + tuning;
+      let start = sg.s;
+      for (let i = sg.s + minFrames; i <= sg.e - minFrames; i++) {
+        const v = analysis.onsetAt(i, midi);
+        if (v > thr && v >= analysis.onsetAt(i - 1, midi) && v >= analysis.onsetAt(i + 1, midi) && i - start >= minFrames) {
+          out.push({p: sg.p, s: start, e: i, art: start === sg.s ? sg.art : true}); start = i;
+        }
+      }
+      out.push({p: sg.p, s: start, e: sg.e, art: start === sg.s ? sg.art : true});
+    }
+    segs = out;
+  }
   notes = segs.filter(s => s.p >= 0).map(s => ({start: frames[s.s].t - hop / 2, end: frames[s.e - 1].t + hop / 2, midi: s.p}));
+  // Full songs: two candidate melodies - the tracked pitch line, and the highest
+  // voice among the network's notes. The highest voice wins on most band and piano
+  // arrangements, but fails on sung or legato melodies, where it splits notes
+  // apart (or finds almost none). Measured on 9 real recordings: it is the better
+  // choice when it gives roughly as many notes as tracking (x0.8 - x1.5).
+  if (analysis.getPolyNotes) {
+    const mode = melodyMode();
+    if (mode !== 'track') {
+      const poly = analysis.getPolyNotes();
+      if (poly) {
+        const sky = skylineMelody(poly), ratio = notes.length ? sky.length / notes.length : 0;
+        if (mode === 'skyline' || (ratio >= 0.8 && ratio <= 1.5)) notes = sky;
+        analysis.melodySource = notes === sky ? 'skyline' : 'track';
+      }
+    }
+  }
   if (!bpmManual) {
     if (analysis.song) { bpmExact = songBpm(); $('bpm').value = Math.round(bpmExact); }
     else $('bpm').value = estimateBpm(notes);
@@ -769,10 +879,11 @@ function chordLabel(c, shift, key, ka) {
 // Write one voice's events as ABC, bar by bar (tokens + lyric syllables).
 function emitVoice(ev, ctx) {
   const {M, B, compound, key, ka, nameMode, chordAt, splitAt, nBars} = ctx;
-  const bars = Array.from({length: nBars}, () => ({s: '', lyr: []}));
+  const bars = Array.from({length: nBars}, () => ({s: '', lyr: [], toks: []}));
   const nameSeq = [], badPieces = [];
   let acc = {}, curBar = -1, si = 0;
-  for (const e of ev) {
+  for (let ei = 0; ei < ev.length; ei++) {
+    const e = ev[ei];
     let t = e.s, first = true;
     const sp = e.rest ? null : spell(e.midi, key, ka);
     if (sp) nameSeq.push({name: noteName(sp, 'heb'), eng: noteName(sp, 'eng'), bar: Math.floor(e.s / M)});
@@ -797,6 +908,7 @@ function emitVoice(ev, ctx) {
           bar.lyr.push(first ? (noteName(sp, nameMode) || '*') : '*');
           if (t + piece < e.e) tok += '-';
         }
+        bar.toks.push({off: bar.s.length, len: tok.length, ev: ei});   // for click-to-edit
         bar.s += tok;
         t += piece;
         first = false;
@@ -893,14 +1005,16 @@ function buildAbc() {
   }
   const ka = keyAlts(key.fifths);
 
-  const o = choosePickup(qn, M, B, chordChanges.map(c => c.pos));
+  const o = editState ? editState.o : choosePickup(qn, M, B, chordChanges.map(c => c.pos));
   if (!song && qn.length) {                          // solo: hold the final note to the end of the bar
     const last = qn[qn.length - 1];
     const barEnd = Math.ceil((last.e + o) / M) * M - o;
     if (barEnd - last.e < M / 2) last.e = barEnd;
   }
   const shiftO = list => list.map(n => ({...n, s: n.s + o, e: n.e + o}));
-  const mel = shiftO(qn), bassL = shiftO(bassNotes);
+  // hand-edited melody (stored before transposition) replaces the detected one
+  const mel = editState ? editState.notes.map(n => ({...n, midi: n.midi + transpose})) : shiftO(qn);
+  const bassL = shiftO(bassNotes);
   const chordPos = chordChanges.map(c => ({pos: c.pos + o, label: chordLabel(c.c, shift, key, ka)}));
   const start = song ? o : (mel.length ? mel[0].s : o);
   let end = Math.max(start + 1, ...mel.map(n => n.e), ...bassL.map(n => n.e), ...chordPos.map(c => c.pos + B));
@@ -934,10 +1048,17 @@ function buildAbc() {
     lines.push([a, b]); a = b;
   }
   let body = '';
+  const melTok = [];
   lines.forEach(([a, b], li) => {
     const end = li === lines.length - 1 ? ' |]' : ' |';
     for (const v of voices) {
-      body += (multi ? `[V:${v.id}] ` : '') + v.bars.slice(a, b).map(x => x.s.trim()).join(' | ') + end + '\n';
+      let line = multi ? `[V:${v.id}] ` : '';
+      for (let k = a; k < b; k++) {
+        if (k > a) line += ' | ';
+        if (v.id === 1) for (const t of v.bars[k].toks) melTok.push({start: body.length + line.length + t.off, end: body.length + line.length + t.off + t.len, ev: t.ev});
+        line += v.bars[k].s;
+      }
+      body += line + end + '\n';
       if (v.names && nameMode !== 'none') {
         const ly = v.bars.slice(a, b).flatMap(x => x.lyr);
         if (ly.some(x => x !== '*')) body += 'w: ' + ly.join(' ') + '\n';
@@ -951,6 +1072,8 @@ function buildAbc() {
   if (multi) head += `%%staves [1 2]\nK:${key.abc}\nV:1 clef=${melClef}\nV:2 clef=bass\n%%MIDI program 33\n`;
   else head += `K:${key.abc}${melClef === 'bass' ? ' clef=bass' : ''}\n`;
   const abc = head + body;
+  window.melTokens = melTok.map(t => ({...t, start: t.start + head.length, end: t.end + head.length}));
+  window.__buildCtx = {o, M, B, q, transpose, key, ka, mel, start, total};
 
   // chord chart: chord changes per bar
   const chordSeq = [];
@@ -998,11 +1121,12 @@ function render() {
   }
   $('namesList').innerHTML = html;
   drawRoll();
+  refreshEditor();
 }
 function showAbc(abc) {
   currentAbc = abc;
   $('abcText').value = abc;
-  visualObj = ABCJS.renderAbc('paper', abc, {responsive: 'resize', add_classes: true, staffwidth: window.innerWidth < 600 ? 420 : 900, paddingleft: 10, paddingright: 10})[0];
+  visualObj = ABCJS.renderAbc('paper', abc, {responsive: 'resize', add_classes: true, staffwidth: window.innerWidth < 600 ? 420 : 900, paddingleft: 10, paddingright: 10, clickListener: onScoreClick})[0];
   if (ABCJS.synth.supportsAudio()) {
     if (!synthControl) {
       synthControl = new ABCJS.synth.SynthController();
@@ -1057,15 +1181,172 @@ window.addEventListener('resize', () => {
 });
 
 // offline support / installable app (only when served over http/https)
-if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+// (not on localhost: during development the offline cache would serve stale code)
+if ('serviceWorker' in navigator && location.protocol.startsWith('http') && !/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) {
   window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(e => console.warn('SW', e)));
 }
+
+// ---------- note editor (tap a note to fix it) ----------
+// The first edit freezes the detected melody into editState; later renders use
+// it instead of the detection. Positions are 16ths in bar coordinates (incl.
+// the pickup); pitches are stored before transposition (= sounding pitch).
+let editState = null, undoStack = [], selPos = null;
+const DURS = [[1, 'שש־עשרית'], [2, 'שמינית'], [3, 'שמינית מנוקדת'], [4, 'רבע'], [6, 'רבע מנוקד'], [8, 'חצי'], [12, 'חצי מנוקד'], [16, 'שלם']];
+function dropEdits() {
+  if (editState) setStatus('התיקונים הידניים אופסו כי הניתוח או המשקל השתנו.');
+  editState = null; undoStack = []; selPos = null; hideEditor();
+}
+function ensureEditState() {
+  if (!editState) { const c = window.__buildCtx; editState = {o: c.o, notes: c.mel.map(n => ({s: n.s, e: n.e, midi: n.midi - c.transpose}))}; }
+  return editState;
+}
+function onScoreClick(abcElem) {
+  const a = abcElem && abcElem.startChar, b = abcElem && abcElem.endChar;
+  if (a == null) return;
+  // abcjs' character range may include the space before a note: pick the
+  // melody token that overlaps it most
+  let tok = null, best = 0;
+  for (const t of (window.melTokens || [])) {
+    const ov = Math.min(b ?? a + 1, t.end) - Math.max(a, t.start);
+    if (ov > best) { best = ov; tok = t; }
+  }
+  if (!tok) return;                                  // bass staff, title, lyrics...
+  const ev = window.lastScore.events[tok.ev];
+  selPos = {s: ev.s, rest: !!ev.rest};
+  refreshEditor();
+}
+function selectedEvent() {
+  if (!selPos || !window.lastScore) return null;
+  return window.lastScore.events.find(e => e.s <= selPos.s && e.e > selPos.s) || null;
+}
+function edMsg(t) { $('edMsg').textContent = t || ''; }
+function applyEdit(fn) {
+  const st = ensureEditState();
+  const before = JSON.stringify(st.notes);
+  if (fn(st.notes) === false) return;
+  undoStack.push(before); if (undoStack.length > 200) undoStack.shift();
+  st.notes.sort((a, b) => a.s - b.s);
+  render();
+}
+function previewNote(midi) {
+  try {
+    const prog = PRESETS[$('preset').value].program;
+    ABCJS.synth.playEvent([{pitch: midi, volume: 90, start: 0, duration: 0.35, instrument: prog, gap: 0}], [], 1000);
+  } catch (e) {}
+}
+const edit = {
+  pitch(d) {
+    const ev = selectedEvent(); if (!ev || ev.rest) return;
+    applyEdit(ns => { const n = ns.find(n => n.s === ev.s); if (!n) return false; n.midi += d; previewNote(n.midi); });
+  },
+  dur(len) {
+    const ev = selectedEvent(); if (!ev || ev.rest) return;
+    applyEdit(ns => {
+      const i = ns.findIndex(n => n.s === ev.s); if (i < 0) return false;
+      const next = ns[i + 1], limit = next ? next.s : Infinity;
+      let e = ns[i].s + len;
+      if (e > limit) { e = limit; edMsg('התו הבא מתחיל מוקדם יותר, לכן האורך קוצר עד אליו. אפשר למחוק או להזיז אותו קודם.'); } else edMsg('');
+      if (e === ns[i].e) return false;
+      ns[i].e = e;
+    });
+  },
+  move(d) {
+    const ev = selectedEvent(); if (!ev || ev.rest) return;
+    const step = window.__buildCtx.q;
+    applyEdit(ns => {
+      const i = ns.findIndex(n => n.s === ev.s); if (i < 0) return false;
+      const n = ns[i], prev = ns[i - 1], next = ns[i + 1];
+      const s2 = n.s + d * step, e2 = n.e + d * step;
+      if ((prev && s2 < prev.e) || (next && e2 > next.s) || s2 < 0) { edMsg('אין מקום להזיז: יש תו צמוד. קצרו או מחקו אותו קודם.'); return false; }
+      n.s = s2; n.e = e2; selPos.s = s2; edMsg('');
+    });
+  },
+  join() {
+    const ev = selectedEvent(); if (!ev || ev.rest) return;
+    applyEdit(ns => {
+      const i = ns.findIndex(n => n.s === ev.s); if (i < 0 || !ns[i + 1]) return false;
+      ns[i].e = ns[i + 1].e; ns.splice(i + 1, 1);
+    });
+  },
+  del() {
+    const ev = selectedEvent(); if (!ev || ev.rest) return;
+    applyEdit(ns => { const i = ns.findIndex(n => n.s === ev.s); if (i < 0) return false; ns.splice(i, 1); selPos.rest = true; });
+  },
+  insert() {
+    const ev = selectedEvent(); if (!ev || !ev.rest) return;
+    const c = window.__buildCtx;
+    applyEdit(ns => {
+      const prev = ns.filter(n => n.e <= ev.s).pop();
+      const midi = prev ? prev.midi : 72 - c.transpose;
+      ns.push({s: ev.s, e: ev.s + Math.min(ev.e - ev.s, c.B), midi});
+      selPos.rest = false; previewNote(midi);
+    });
+  },
+  undo() {
+    if (!editState || !undoStack.length) return;
+    editState.notes = JSON.parse(undoStack.pop()); render();
+  },
+  reset() {
+    if (!editState) return;
+    if (!confirm('לבטל את כל התיקונים הידניים ולחזור לזיהוי האוטומטי?')) return;
+    editState = null; undoStack = []; selPos = null; hideEditor(); render();
+  },
+};
+function hideEditor() { const el = $('editor'); if (el) el.hidden = true; }
+function refreshEditor() {
+  document.querySelectorAll('#paper .sel').forEach(el => el.classList.remove('sel'));
+  const ev = selectedEvent();
+  if (!ev) { hideEditor(); return; }
+  const c = window.__buildCtx;
+  const len = ev.e - ev.s, lenName = (DURS.find(d => d[0] === len) || [0, len + ' שש־עשריות'])[1];
+  const firstBar = Math.floor(c.start / c.M);
+  const bar = Math.floor(ev.s / c.M) - firstBar + (c.start % c.M ? 0 : 1);
+  let title;
+  if (ev.rest) title = `הפסקה · ${lenName} · תיבה ${bar}`;
+  else { const sp = spell(ev.midi, c.key, c.ka); title = `${noteName(sp, 'heb')} (${noteName(sp, 'eng')}${sp.oct}) · ${lenName} · תיבה ${bar}`; }
+  $('edTitle').textContent = title;
+  $('edPitch').style.display = ev.rest ? 'none' : '';
+  $('edDur').style.display = ev.rest ? 'none' : '';
+  document.querySelectorAll('#editor [data-ed="insert"]').forEach(b => b.style.display = ev.rest ? '' : 'none');
+  document.querySelectorAll('#editor [data-ed="del"], #editor [data-ed="join"], #editor [data-ed="move"]').forEach(b => b.style.display = ev.rest ? 'none' : '');
+  $('edDur').innerHTML = DURS.filter(d => d[0] <= c.M).map(d => `<button data-ed="dur" data-v="${d[0]}" class="${d[0] === len ? 'on' : ''}">${d[1]}</button>`).join('');
+  document.querySelector('#editor [data-ed="undo"]').disabled = !undoStack.length;
+  document.querySelector('#editor [data-ed="reset"]').disabled = !editState;
+  $('editor').hidden = false;
+  // highlight the selected note / rest in the score
+  const idx = window.lastScore.events.indexOf(ev);
+  for (const t of (window.melTokens || []).filter(t => t.ev === idx)) {
+    try { const ae = visualObj.getElementFromChar(t.start); if (ae && ae.abselem) ae.abselem.elemset.forEach(n => n.classList && n.classList.add('sel')); } catch (e) {}
+  }
+}
+$('editor').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.id === 'edClose') { selPos = null; refreshEditor(); return; }
+  const op = b.dataset.ed; if (!op || !edit[op]) return;
+  edit[op](b.dataset.v != null ? +b.dataset.v : undefined);
+});
+document.addEventListener('keydown', e => {
+  if ($('editor').hidden || /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;
+  const ev = selectedEvent(); if (!ev) return;
+  const evs = window.lastScore.events, i = evs.indexOf(ev);
+  let handled = true;
+  if (e.key === 'ArrowUp') edit.pitch(e.shiftKey ? 12 : 1);
+  else if (e.key === 'ArrowDown') edit.pitch(e.shiftKey ? -12 : -1);
+  else if (e.key === 'ArrowRight' && i > 0) { selPos = {s: evs[i - 1].s, rest: !!evs[i - 1].rest}; refreshEditor(); }
+  else if (e.key === 'ArrowLeft' && i < evs.length - 1) { selPos = {s: evs[i + 1].s, rest: !!evs[i + 1].rest}; refreshEditor(); }
+  else if (e.key === 'Delete' || e.key === 'Backspace') edit.del();
+  else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') edit.undo();
+  else if (e.key === 'Escape') { selPos = null; refreshEditor(); }
+  else handled = false;
+  if (handled) e.preventDefault();
+});
 
 // ---------- controls ----------
 ['silence', 'minNote', 'split'].forEach(id => $(id).addEventListener('change', resegment));
 ['meter', 'quant', 'key', 'transpose', 'names', 'layers'].forEach(id => $(id).addEventListener('change', render));
 $('meter').addEventListener('change', () => { if (analysis && analysis.song && !bpmManual) { bpmExact = songBpm(); $('bpm').value = Math.round(bpmExact); render(); } });
-$('bpm').addEventListener('change', () => { bpmManual = true; render(); });
+$('bpm').addEventListener('change', () => { bpmManual = true; dropEdits(); render(); });
+['meter', 'quant'].forEach(id => $(id).addEventListener('change', () => dropEdits(), true));
 $('title').addEventListener('change', render);
 $('bpmAuto').addEventListener('click', () => {
   bpmManual = false;
